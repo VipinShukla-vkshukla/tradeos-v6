@@ -11,14 +11,21 @@ Environment=PYTHONUNBUFFERED=1
 # Change these to suit your access needs:
 #   LOG_VIEWER_PORT      port to listen on (default 8765)
 #   LOG_VIEWER_BASE_PATH URL path prefix, e.g. /logs  (default "")
-#   LOG_VIEWER_PASSWORD  basic auth password — SET THIS if exposing publicly
+#   LOG_VIEWER_PASSWORD  basic auth password — leave UNSET for open access
 #   LOG_VIEWER_MAX_LINES    max lines tail (default 2000); raise for full-history view
 #   LOG_VIEWER_DEFAULT_LINES default lines shown (default 200)
 Environment=LOG_VIEWER_PORT=8765
 Environment=LOG_VIEWER_BASE_PATH=/logs
-Environment=LOG_VIEWER_PASSWORD=Khiara
+# Basic auth removed by operator request. With no password set the viewer
+# serves logs without a login prompt (log_viewer._auth_ok returns True).
+# Environment=LOG_VIEWER_PASSWORD=Khiara
 # Environment=LOG_VIEWER_MAX_LINES=1000000
 # Environment=LOG_VIEWER_DEFAULT_LINES=1000000
+# Keep the firewall rule in sync on every start/reboot. The '-' prefix makes
+# a missing rule non-fatal; the delete-then-insert leaves exactly one rule,
+# so restarts never accumulate duplicates. '+' runs these as root.
+ExecStartPre=-+/sbin/iptables -D INPUT -p tcp --dport 8765 -j ACCEPT
+ExecStartPre=+/sbin/iptables -I INPUT 1 -p tcp --dport 8765 -j ACCEPT
 ExecStart=/home/ubuntu/tradeos-v6/.venv/bin/python -m tools.log_viewer
 Restart=on-failure
 RestartSec=10
