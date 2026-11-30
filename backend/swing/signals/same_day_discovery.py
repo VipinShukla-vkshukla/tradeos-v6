@@ -48,7 +48,7 @@ from loguru import logger
 
 from config import IST, cfg_bool
 
-ENGINES = ("VBD", "SBS", "RSB")
+ENGINES = ("CTL", "SEC", "VBD", "SBS", "RSB", "TPO", "MOM", "RVS")
 
 
 def _simple_regime_ctx(regime: str | None) -> dict:
@@ -115,19 +115,35 @@ def _build_live_stock(ctx, daily_row: dict) -> dict:
     return s
 
 
-def _trigger(s: dict, sector_rank: dict) -> str | None:
-    """Which of the three engines, if any, fires for this single stock —
-    calling the REAL screener functions with a one-symbol batch."""
-    from swing.signals.screen_stocks import run_vbd, run_sbs, run_rsb
+def _trigger(s: dict, sector_rank: dict, regime_name: str) -> str | None:
+    """Which engine, if any, fires for this single stock — calling the REAL
+    screener functions with a one-symbol batch. CTL and SEC are checked first
+    (winning combinations per Enhancement A), then VBD/SBS/RSB, then
+    TPO/MOM/RVS. IAD is excluded — it needs EOD delivery data."""
+    from swing.signals.screen_stocks import (
+        run_vbd, run_sbs, run_rsb, run_ctl, run_sector_rotation,
+        run_tpo, run_mom_continuation, run_reversal_setup,
+    )
 
     sym = s.get("symbol")
     one = {sym: s}
+    # Priority: CTL and SEC first (winning engines per Enhancement A)
+    if run_ctl(one, sector_rank, {}):
+        return "CTL"
+    if run_sector_rotation(one, sector_rank, regime_name):
+        return "SEC"
     if run_vbd(one, sector_rank):
         return "VBD"
     if run_sbs(one, sector_rank, {}):
         return "SBS"
     if run_rsb(one, sector_rank):
         return "RSB"
+    if run_tpo({sym: 0.0}, one, {}, regime_name):
+        return "TPO"
+    if run_mom_continuation(one, sector_rank, regime_name):
+        return "MOM"
+    if run_reversal_setup(one, sector_rank, regime_name):
+        return "RVS"
     return None
 
 
@@ -171,9 +187,13 @@ def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
     data ingestion), on the same 300s slow-timer cadence as
     refresh_contexts()/gtt_manager.sync(). Returns the candidates newly
     written this call.
+
+    swing_same_day_discovery_shadow: when True, results are shadow-only
+    (populate the table but evaluate_candidates won't consume them unless
+    swing_same_day_discovery_enabled is also True). When False, results can
+    be consumed live if the enabled flag is on. scan() always populates the
+    table for review.
     """
-    if not cfg_bool("swing_same_day_discovery_shadow", True):
-        return []
     if not symbols:
         return []
 
@@ -208,6 +228,18 @@ def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
     except Exception:
         already_discovered = set()
     to_check = [s for s in to_check if s not in already_discovered]
+    if not to_check:
+        return []
+
+    # Don't re-discover symbols already held as open swing positions.
+    try:
+        open_rows = (sb.table("open_positions")
+                       .select("symbol").eq("status", "ACTIVE")
+                       .execute().data or [])
+        open_syms = {r["symbol"] for r in open_rows}
+    except Exception:
+        open_syms = set()
+    to_check = [s for s in to_check if s not in open_syms]
     if not to_check:
         return []
 
@@ -271,12 +303,21 @@ def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
         # the sibling calls' own shape now.
         evaluated += 1
         try:
-            triggered_by = _trigger(s, sector_rank)
+            triggered_by = _trigger(s, sector_rank, regime_ctx.get("active_regime", "NEUTRAL"))
         except Exception as e:
             logger.debug(f"  same_day_discovery: {sym} trigger check failed — {e}")
             trigger_errors.append((sym, f"{type(e).__name__}: {e}"))
             continue
         if not triggered_by:
+            continue
+
+        # Quality filter: no new entries after 14:30 IST (avoid end-of-day noise)
+        # and require intraday volume confirmation (vol_ratio >= 1.5).
+        now_ist = datetime.now(IST)
+        if now_ist.hour >= 14 and now_ist.minute >= 30:
+            continue
+        vol_r = float(s.get("vol_ratio") or 0)
+        if vol_r < 1.5:
             continue
 
         try:
@@ -292,6 +333,10 @@ def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
             logger.debug(f"  same_day_discovery: {sym} trade plan failed — {e}")
             continue
         if not plan or not plan.get("planned_stop") or not plan.get("planned_target"):
+            continue
+        # Quality filter: minimum expected R for intra-day entries.
+        expected_r = float(plan.get("expected_r") or 0)
+        if expected_r < 1.0:
             continue
 
         discovered.append({
