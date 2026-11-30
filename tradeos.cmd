@@ -440,7 +440,10 @@ for %%F in ("%~dp0backend\models\*.pkl") do (
 REM 3. Everything else runs in one server-side script (pull, units, deps,
 REM    syntax, build, restarts, health).
 echo   [3/3] running deploy.sh on the server...
-ssh -i "%KEY%" ubuntu@%SRV% "bash ~/tradeos-v6/deploy/deploy.sh"
+REM Bootstrap: on a server that has not pulled this commit yet, deploy.sh does
+REM not exist. Pull once to fetch it; later runs let deploy.sh do the guarded
+REM pull itself.
+ssh -i "%KEY%" ubuntu@%SRV% "cd ~/tradeos-v6 && if [ ! -f deploy/deploy.sh ]; then git pull --ff-only; fi && bash deploy/deploy.sh"
 if errorlevel 1 goto DEPLOYFAIL
 
 echo.
