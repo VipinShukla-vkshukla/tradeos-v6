@@ -1107,6 +1107,28 @@ def run_sector_rotation(stock_map: dict, sector_rank: dict, regime_name: str) ->
 # AGGREGATION & SELECTION
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _engine_tier(engines_list: str) -> int:
+    """
+    Enhancement A: tier engine combinations by historical edge.
+    Lower tier number = ranked higher (picked first).
+
+    Measured on resolved swing plans (signal_output_daily, n=1000):
+      Tier 1 winners: CTL+SEC (+2.99%), CTL+MOM+SEC (+2.57%)
+      Tier 3 losers:  MOM (−2.38%, n=121), RVS (−1.29%, n=33)
+      Tier 2 neutral: SBS, TPO, RSB solo — smaller samples, keep unranked
+    """
+    engines = {
+        e.strip().replace(":SHADOW", "") for e in engines_list.split(",") if e.strip()
+    }
+    # Tier 1 — winning signature: CTL and SEC both present
+    if "CTL" in engines and "SEC" in engines:
+        return 1
+    # Tier 3 — losing signature: solo weak engines with large negative sample
+    if engines in ({"MOM"}, {"RVS"}):
+        return 3
+    return 2  # neutral middle (SEC solo, CTL solo, SBS/TPO/RSB solo, mixed combos)
+
+
 def aggregate_and_rank(
     engine_results: dict,
     stock_map: dict,
@@ -1271,7 +1293,13 @@ def aggregate_and_rank(
             "date":            today,
         })
 
-    candidates.sort(key=lambda x: (x["force_include"], x["composite_score"]), reverse=True)
+    candidates.sort(
+        key=lambda x: (
+            not x["force_include"],
+            _engine_tier(x["engines_list"]),
+            -x["composite_score"],
+        )
+    )
 
     # ═══ DIVERSIFICATION ═════════════════════════════════════════════════════
     #
