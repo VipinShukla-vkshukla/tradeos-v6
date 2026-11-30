@@ -391,7 +391,12 @@ def execute_pending_swaps(
     list with all results marked BLOCKED.
     """
     sb = sb or get_supabase()
-    proposals = analysis.get("proposals", []) if isinstance(analysis, dict) else analysis.proposals
+    if isinstance(analysis, dict):
+        proposals = analysis.get("proposals", [])
+    elif isinstance(analysis, list):
+        proposals = analysis
+    else:
+        proposals = analysis.proposals
     results: list[SwapExecutionResult] = []
 
     for p in proposals:
