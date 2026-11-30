@@ -172,7 +172,7 @@ def format_cycle_summary(
 
     lines: List[str] = []
     lines.append("┌─────────────────────────────────────────────────────────────────────────┐")
-    lines.append(f"│ 🔄 CYCLE {cycle_count:>4} | {tl} Swing: {regime:<10} (EOD) | Intraday: {intraday_regime or "n/a":<9} (live, x{intraday_size_mult or 0:.2f}) | VIX: {vix:>5.1f}   │")
+    lines.append(f"│ 🔄 CYCLE {cycle_count:>4} | {tl} Swing: {regime:<10} (EOD) | Intraday: {intraday_regime or 'n/a':<9} (live, x{intraday_size_mult or 0:.2f}) | VIX: {vix:>5.1f}   │")
     lines.append("├─────────────────────────────────────────────────────────────────────────┤")
 
     # Entry funnel
