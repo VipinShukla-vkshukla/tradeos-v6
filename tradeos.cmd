@@ -92,7 +92,7 @@ REM  location so the working directory does not matter — a launcher that only
 REM  works from one folder is a launcher you have to remember how to use.
 REM ═══════════════════════════════════════════════════════════════════════════
 
-setlocal
+setlocal DisableDelayedExpansion
 cd /d "%~dp0backend"
 
 if /i "%~1"=="check"    goto CHECK
@@ -410,36 +410,30 @@ if /i not "%OK%"=="y" goto VCNCANCEL
 goto VCNDEPLOY
 
 :VCNDEPLOY
-REM ONE BUTTON. Pushes everything git cannot carry (.env, models), then runs
-REM deploy/deploy.sh on the server which does the rest: pull code, sync systemd
-REM units, pip/npm deps, syntax gate, build, restart all services, health check.
+REM ONE BUTTON. Pushes gitignored .env, then runs deploy/deploy.sh on the
+REM server which does the rest: pull code, sync systemd units, pip/npm deps,
+REM syntax gate, build, restart all services, health check.
 REM Fails fast: any error aborts before services are left half-applied.
-echo Deploying to %SRV% — this handles code, .env, models, units, deps,
+echo Deploying to %SRV% — this handles code, .env, units, deps,
 echo syntax, build and restarts. Takes a few minutes...
 
-REM 1. .env is gitignored — git pull can never carry it. Back up the server's
-REM    first, then copy this laptop's (the file is never printed).
+REM 1. .env is gitignored - back up server copy, then copy local one.
 set "LOCALENV=%~dp0backend\.env"
-if exist "%LOCALENV%" (
-  echo   [1/3] pushing .env (server copy backed up first)...
-  ssh -i "%KEY%" ubuntu@%SRV% "cd ~/tradeos-v6/backend && cp .env .env.bak.$(date +%%F-%%H%%M%%S)"
-  if errorlevel 1 goto DEPLOYFAIL
-  scp -i "%KEY%" "%LOCALENV%" ubuntu@%SRV%:~/tradeos-v6/backend/.env
-  if errorlevel 1 goto DEPLOYFAIL
-) else (
-  echo   [1/3] no local .env — keeping the server's existing one.
-)
 
-REM 2. Trained models (*.pkl) are gitignored too — push any local ones.
-echo   [2/3] pushing models...
-for %%F in ("%~dp0backend\models\*.pkl") do (
-  ssh -i "%KEY%" ubuntu@%SRV% "mkdir -p ~/tradeos-v6/backend/models"
-  scp -i "%KEY%" "%%F" ubuntu@%SRV%:~/tradeos-v6/backend/models/
-)
+if not exist "%LOCALENV%" goto NOLOCALENV
+echo   [1/2] pushing .env; server copy backed up first...
+ssh -i "%KEY%" ubuntu@%SRV% "cd ~/tradeos-v6/backend && cp .env .env.bak.$(date +%%F-%%H%%M%%S)"
+if errorlevel 1 goto DEPLOYFAIL
+scp -i "%KEY%" "%LOCALENV%" ubuntu@%SRV%:~/tradeos-v6/backend/.env
+if errorlevel 1 goto DEPLOYFAIL
+goto SERVERDEPLOY
+:NOLOCALENV
+echo   [1/2] no local .env; keeping the server's existing one.
+:SERVERDEPLOY
 
-REM 3. Everything else runs in one server-side script (pull, units, deps,
+REM 2. Everything else runs in one server-side script (pull, units, deps,
 REM    syntax, build, restarts, health).
-echo   [3/3] running deploy.sh on the server...
+echo   [2/2] running deploy.sh on the server...
 REM Bootstrap: on a server that has not pulled this commit yet, deploy.sh does
 REM not exist. Pull once to fetch it; later runs let deploy.sh do the guarded
 REM pull itself.
@@ -747,5 +741,7 @@ echo.
 REM TRADEOS_UNATTENDED is set only by the scheduled savelog pull (Task
 REM Scheduler has no console to press a key on) — an interactive run, typed
 REM or via the menu, always still pauses so the output is not lost.
-if not defined TRADEOS_UNATTENDED pause
+REM Keep the window open for every interactive command, including W deploy.
+REM Only the scheduled token-check task skips the pause; it has no console.
+if /i not "%~1"=="token-check" pause
 endlocal
