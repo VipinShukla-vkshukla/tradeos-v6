@@ -410,23 +410,46 @@ if /i not "%OK%"=="y" goto VCNCANCEL
 goto VCNDEPLOY
 
 :VCNDEPLOY
-REM One command for the whole "change shipped" sequence — replaces the manual
-REM pull / build / pm2 / daemon steps. Fails fast: if the pull or the build
-REM fails, nothing is restarted.
-REM The chown step is NOT optional: pm2 runs the dashboard as ROOT, so the live
-REM server drops root-owned cache files into frontend/.next at runtime, and the
-REM next ubuntu-run build dies with "EACCES: permission denied, unlink". Re-own
-REM .next to ubuntu before building. Skipped on a fresh clone (no .next yet).
-REM The next-env.d.ts restore is guarded by ls-files because that file is
-REM gitignored/untracked on a normal clone — see the note at :VCNFIX above.
-echo Deploying to %SRV% — pull, frontend build, pm2 restart, daemon restart.
-echo This takes about two minutes (npm run build)...
-ssh -i "%KEY%" ubuntu@%SRV% "cd ~/tradeos-v6 && if git ls-files --error-unmatch -- 'frontend/next-env.d.ts' >/dev/null 2>&1; then git checkout -- 'frontend/next-env.d.ts'; fi && if ! git diff --quiet || ! git diff --cached --quiet; then echo 'ABORT: tracked local changes on server:'; git status --short; exit 1; fi && git log --oneline -1 && git pull --ff-only && cd frontend && if [ -d .next ]; then sudo chown -R ubuntu:ubuntu .next; fi && npm run build && cd .. && sudo pm2 restart tradeos-dashboard && sudo systemctl restart tradeos-intraday && for i in $(seq 1 20); do systemctl is-active --quiet tradeos-intraday 2>/dev/null && break; sleep 2; done && echo '--- daemon ---' && systemctl is-active tradeos-intraday && echo '--- dashboard ---' && curl -s -o /dev/null -w 'http_%%{http_code}' http://127.0.0.1:3000"
-if errorlevel 1 (
-  echo.
-  echo   DEPLOY FAILED at some step above — the daemon and dashboard were NOT
-  echo   left running a half-applied build. Read the error, fix, then re-run.
+REM ONE BUTTON. Pushes everything git cannot carry (.env, models), then runs
+REM deploy/deploy.sh on the server which does the rest: pull code, sync systemd
+REM units, pip/npm deps, syntax gate, build, restart all services, health check.
+REM Fails fast: any error aborts before services are left half-applied.
+echo Deploying to %SRV% — this handles code, .env, models, units, deps,
+echo syntax, build and restarts. Takes a few minutes...
+
+REM 1. .env is gitignored — git pull can never carry it. Back up the server's
+REM    first, then copy this laptop's (the file is never printed).
+set "LOCALENV=%~dp0backend\.env"
+if exist "%LOCALENV%" (
+  echo   [1/3] pushing .env (server copy backed up first)...
+  ssh -i "%KEY%" ubuntu@%SRV% "cd ~/tradeos-v6/backend && cp .env .env.bak.$(date +%%F-%%H%%M%%S)"
+  if errorlevel 1 goto DEPLOYFAIL
+  scp -i "%KEY%" "%LOCALENV%" ubuntu@%SRV%:~/tradeos-v6/backend/.env
+  if errorlevel 1 goto DEPLOYFAIL
+) else (
+  echo   [1/3] no local .env — keeping the server's existing one.
 )
+
+REM 2. Trained models (*.pkl) are gitignored too — push any local ones.
+echo   [2/3] pushing models...
+for %%F in ("%~dp0backend\models\*.pkl") do (
+  ssh -i "%KEY%" ubuntu@%SRV% "mkdir -p ~/tradeos-v6/backend/models"
+  scp -i "%KEY%" "%%F" ubuntu@%SRV%:~/tradeos-v6/backend/models/
+)
+
+REM 3. Everything else runs in one server-side script (pull, units, deps,
+REM    syntax, build, restarts, health).
+echo   [3/3] running deploy.sh on the server...
+ssh -i "%KEY%" ubuntu@%SRV% "bash ~/tradeos-v6/deploy/deploy.sh"
+if errorlevel 1 goto DEPLOYFAIL
+
+echo.
+echo   DEPLOY COMPLETE — daemon, dashboard and log viewer restarted.
+goto END
+
+:DEPLOYFAIL
+echo.
+echo   DEPLOY FAILED — services were NOT left half-applied. Read the error above.
 goto END
 
 :VCNPUSHMODEL
