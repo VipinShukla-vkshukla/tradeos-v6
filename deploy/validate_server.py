@@ -52,6 +52,31 @@ def hdr(t: str) -> None:
     print(f"\n{'─' * 72}\n{t}\n{'─' * 72}")
 
 
+# ── 0. Python syntax on THIS server's interpreter ──────────────────────────
+def check_syntax() -> None:
+    """
+    Compile the whole backend with the interpreter that actually runs the
+    daemon. A laptop on Python 3.12 accepts f-strings (PEP 701) that Ubuntu
+    22.04's Python 3.10 rejects at import — the daemon then crash-loops while
+    every laptop-side check stays green. This is the gate that would have
+    caught that class of bug before it reached the server.
+    """
+    hdr("0 · PYTHON SYNTAX (server interpreter)")
+    backend = ROOT / "backend"
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "compileall", "-q", str(backend)],
+            capture_output=True, text=True, timeout=180)
+        if r.returncode:
+            rec(FAIL, "backend does not compile on this server's Python",
+                (r.stderr or r.stdout).strip()[:400])
+        else:
+            rec(PASS, f"backend compiles on Python "
+                f"{sys.version_info.major}.{sys.version_info.minor}")
+    except Exception as e:
+        rec(WARN, "could not run compileall", str(e)[:120])
+
+
 # ── 1. The machine itself ───────────────────────────────────────────────────
 def check_host() -> None:
     hdr("1 · HOST")
@@ -440,6 +465,7 @@ def main() -> int:
     if not guard_wrong_machine():
         return 2
 
+    check_syntax()
     check_host()
     if check_env():
         check_egress()

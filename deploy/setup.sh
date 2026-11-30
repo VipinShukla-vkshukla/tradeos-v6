@@ -98,6 +98,11 @@ Persistent=false
 WantedBy=timers.target
 TIMER
 
+echo "── log viewer service"
+# Serves daemon logs over HTTP on port 8765. The unit's ExecStartPre opens the
+# firewall rule on every start/reboot, so this is the only one-time install.
+sudo cp "$ROOT/deploy/log_viewer.service" /etc/systemd/system/tradeos-log-viewer.service
+
 echo "── weekly backup service"
 # THE PLATFORM PROVIDES NO BACKUPS. Not a shorter window — none. Every decision
 # this system has recorded and every resolved outcome its priors are built from
@@ -145,6 +150,8 @@ sudo systemctl enable tradeos-intraday.timer
 sudo systemctl start tradeos-intraday.timer
 sudo systemctl enable tradeos-backup.timer
 sudo systemctl start tradeos-backup.timer
+sudo systemctl enable tradeos-log-viewer.service
+sudo systemctl start tradeos-log-viewer.service
 
 echo
 echo "── done"
@@ -156,4 +163,5 @@ echo "  start now:     sudo systemctl start tradeos-intraday"
 echo "  watch logs:    journalctl -u tradeos-intraday -f"
 echo "  check timer:   systemctl list-timers tradeos-intraday.timer"
 echo "  back up now:   sudo systemctl start tradeos-backup && journalctl -u tradeos-backup -n 20"
+echo "  daemon logs:   http://<this-ip>:8765/logs/  (auto-refresh, no login)"
 echo "  stop trading:  cd $BACKEND && $VENV/bin/python control_panel.py --intraday off"
