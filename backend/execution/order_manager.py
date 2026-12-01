@@ -513,6 +513,15 @@ def preflight(req: OrderRequest, sb=None, framework: str = "SWING") -> OrderResu
                                f"₹{TOTAL_CAPITAL:,.0f} account",
                                "ACCOUNT_NOTIONAL")
 
+        # Tier 1: framework capital cap — deployed + order_value <= swing_capital
+        # (or intraday_capital). Enforced identically for paper and live so the
+        # paper book can never behave differently from the live book.
+        if req.side == "BUY":
+            from execution.paper_broker import capacity
+            cap_allowed, cap_why, _cap_left = capacity(fw, sb, order_value=value)
+            if not cap_allowed:
+                return OrderResult(False, None, cap_why, "CAPITAL_CAP")
+
     # Broker-truth checks.
     try:
         from kite import kite_client

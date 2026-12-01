@@ -58,7 +58,7 @@ def test_trigger_fires_vbd_on_a_real_qualifying_stock():
     the trigger logic."""
     from swing.signals.same_day_discovery import _trigger
     s = _vbd_qualifying_stock()
-    result = _trigger(s, sector_rank={"test": 1})
+    result = _trigger(s, sector_rank={"test": 1}, regime_name="NEUTRAL")
     assert result == "VBD", f"expected VBD to fire on a generously-qualifying stock, got {result}"
 
 
@@ -67,7 +67,7 @@ def test_trigger_returns_none_when_nothing_qualifies():
     s = {"symbol": "X", "sector": "test", "pct_change": 0.5, "vol_ratio": 0.8,
          "delivery_pct": 10.0, "above_sma50": False, "market_cap": 50.0,
          "rs_vs_nifty": 0, "rsi_daily": 30, "close": 100.0}
-    assert _trigger(s, sector_rank={"test": 1}) is None
+    assert _trigger(s, sector_rank={"test": 1}, regime_name="NEUTRAL") is None
 
 
 def test_trigger_gate_fails_below_min_market_cap():
@@ -77,7 +77,7 @@ def test_trigger_gate_fails_below_min_market_cap():
     run_vbd's own checks."""
     from swing.signals.same_day_discovery import _trigger
     s = _vbd_qualifying_stock(market_cap=100.0)
-    assert _trigger(s, sector_rank={"test": 1}) is None
+    assert _trigger(s, sector_rank={"test": 1}, regime_name="NEUTRAL") is None
 
 
 class _FakeTable:
@@ -298,10 +298,10 @@ def test_a_trigger_exception_for_one_symbol_does_not_abort_the_whole_batch():
 
     real_trigger = sdd._trigger
 
-    def _boom_on_a(s, sector_rank):
+    def _boom_on_a(s, sector_rank, regime_name):
         if s.get("symbol") == "A":
             raise RuntimeError("boom")
-        return real_trigger(s, sector_rank)
+        return real_trigger(s, sector_rank, regime_name)
 
     with cfg_ctx({"swing_same_day_discovery_shadow": "true"}), \
          patch.object(sdd, "_trigger", side_effect=_boom_on_a):

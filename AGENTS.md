@@ -26,6 +26,23 @@
   passwords, tokens or secrets.
 - Do not modify .env files or secret files.
 
+## Paper/Live Parity (mandatory)
+- The paper book must behave identically to the live book. Any capability,
+  gate, capital check, or risk rule introduced for paper must also apply to
+  live trading, and vice versa. Do not fix a bug or add a guard for paper
+  only — the ultimate goal is live trading, and paper must be a faithful
+  simulation, not a different system.
+- When adding a capital check, sizing rule, or risk gate: apply it inside
+  `preflight()`/`capacity()` (which both paper and live flow through) rather
+  than only in the paper branch (`if not live:`).
+- Position sizing must read `capital_for(framework)` (swing_capital /
+  intraday_capital), never `TOTAL_CAPITAL`, so swing and intraday books
+  each respect their own sleeve in both paper and live.
+- Sector concentration and all portfolio risk checks must measure against
+  the framework's own allocated capital, not TOTAL_CAPITAL.
+- No new code path may place live orders without passing through the same
+  `capacity()` + `preflight()` gates that paper orders use.
+
 ## Testing and validation
 - Inspect existing tests before changing code.
 - Run relevant safe tests after modifications.

@@ -83,10 +83,14 @@ def calculate_position_size(
     )
 
 
-def check_portfolio_risk(new_symbol: str, new_sector: str) -> dict:
+def check_portfolio_risk(new_symbol: str, new_sector: str, framework: str = "SWING") -> dict:
     """
     Run all portfolio risk checks before allowing a new position.
     Returns: {eligible: bool, reason: str, checks: dict}
+
+    Sector concentration is measured against the framework's own allocated
+    capital (capital_for(framework)), never against TOTAL_CAPITAL, so swing
+    and intraday books each respect their own sleeve.
     """
     sb = get_supabase()
 
@@ -113,16 +117,17 @@ def check_portfolio_risk(new_symbol: str, new_sector: str) -> dict:
         "limit":   max_pos,
     }
 
-    # 2. Sector concentration
+    # 2. Sector concentration — measured against this framework's capital, not TOTAL_CAPITAL
     sector_invested = sum(
         float(p.get("invested_value") or 0)
         for p in positions
         if p.get("sector", "").lower() == (new_sector or "").lower()
     )
     total_invested  = sum(float(p.get("invested_value") or 0) for p in positions)
-    sector_pct      = (sector_invested / TOTAL_CAPITAL * 100) if TOTAL_CAPITAL > 0 else 0
+    fw_capital = capital_for(framework)
+    sector_pct      = (sector_invested / fw_capital * 100) if fw_capital > 0 else 0
     checks["sector_concentration"] = {
-        "pass":        sector_pct + (TOTAL_CAPITAL * 0.10 / TOTAL_CAPITAL * 100) <= max_sector_pct,
+        "pass":        sector_pct + (fw_capital * 0.10 / fw_capital * 100) <= max_sector_pct,
         "sector":      new_sector,
         "current_pct": round(sector_pct, 1),
         "limit_pct":   max_sector_pct,

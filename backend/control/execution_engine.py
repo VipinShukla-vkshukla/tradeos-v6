@@ -88,7 +88,7 @@ def place_order(signal: dict, approved_by: str = "TELEGRAM") -> dict:
     sector       = signal.get("sector", "")
 
     # Gate 2: portfolio risk checks
-    risk = check_portfolio_risk(sym, sector)
+    risk = check_portfolio_risk(sym, sector, framework="SWING")
     if not risk["eligible"]:
         return {"success": False, "error": f"Risk check failed: {risk['reason']}"}
 
