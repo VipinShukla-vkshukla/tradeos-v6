@@ -59,12 +59,26 @@ SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
 }
 
 APPEND_SYNC_WINDOW_DAYS = 7
+APPEND_DATE_COL: dict[str, str] = {
+    "intraday_setups": "ts",
+    "signal_output_daily": "date",
+    "allocation_decisions": "executed_at",
+    "intraday_broker_log": "ts",
+    "swing_same_day_candidates": "date",
+}
+APPEND_DATE_WINDOW: dict[str, int] = {
+    "intraday_setups": 7,
+    "signal_output_daily": 7,
+    "allocation_decisions": 90,
+    "intraday_broker_log": 1,
+    "swing_same_day_candidates": 1,
+}
 SNAPSHOT_RETRY_SEC = 60
-APPEND_TTL_SEC = 300
+SNAPSHOT_TTL_SEC = 24 * 3600   # session-long, invalidated on date change
+APPEND_TTL_SEC = 300            # matches slow timer
 
 _lock = threading.RLock()
 _conn: Optional[sqlite3.Connection] = None
-_instance: Optional["CachedClient"] = None
 
 
 @dataclass
@@ -199,10 +213,10 @@ def _sync_append(table: str, sb, existing: list, wm) -> list[dict]:
         if wm is not None:
             q = q.gt(wm_col, wm)
         else:
-            cutoff = _days_ago(APPEND_SYNC_WINDOW_DAYS)
-            # best-effort date column
-            date_col = "date" if any("date" in r for r in (existing or [{}])) else ("ts" if any("ts" in r for r in (existing or [{}])) else None)
-            if date_col and wm_col != date_col:
+            date_col = APPEND_DATE_COL.get(table)
+            days = APPEND_DATE_WINDOW.get(table, APPEND_SYNC_WINDOW_DAYS)
+            cutoff = _days_ago(days)
+            if date_col:
                 try:
                     q = q.gte(date_col, cutoff)
                 except Exception:
@@ -399,6 +413,8 @@ class _Builder:
         for op, col, val in self._filters:
             if op in ("not_is",):
                 return _replay_live(self)
+        if "(" in str(self._columns or ""):
+            return _replay_live(self)
         if not _flag_on():
             return _replay_live(self)
         if self._table not in ALLOWED:
@@ -452,7 +468,12 @@ class _Builder:
         # invalidate cache for this table
         try:
             c = _conn_get()
-            c.execute("DELETE FROM cache_blob WHERE table_name=?", (self._table,))
+            kind = ALLOWED.get(self._table)
+            if kind == "append":
+                # keep rows+watermark so next read does an incremental sync
+                c.execute("UPDATE cache_blob SET synced_at=0 WHERE table_name=?", (self._table,))
+            else:
+                c.execute("DELETE FROM cache_blob WHERE table_name=?", (self._table,))
             c.commit()
         except Exception:
             pass
