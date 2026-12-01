@@ -40,3 +40,9 @@ node_modules/
 *.tsbuildinfo
 
 frontend/next-env.d.ts
+
+# Local read-through cache (Layer 2) - never commit
+backend/cache/*.db
+backend/cache/*.db-*
+backend/cache/*.db-wal
+backend/cache/*.db-shm

@@ -297,13 +297,25 @@ SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
 
 _sb_client: Client | None = None
 
-def get_supabase() -> Client:
+def get_real_supabase() -> Client:
+    """Always returns the real Supabase client (never cached)."""
     global _sb_client
     if _sb_client is None:
         if not SUPABASE_URL or not SUPABASE_KEY:
             raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in .env")
         _sb_client = create_client(SUPABASE_URL, SUPABASE_KEY)
     return _sb_client
+
+
+def get_supabase():
+    """Returns a read-through cached client when `local_read_cache_enabled`
+    is true (system_config or TRADEOS_LOCAL_CACHE env), else the real client.
+    Default is off -> exact current behaviour."""
+    try:
+        from cache import local_cache
+        return local_cache.get_cached_client()
+    except Exception:
+        return get_real_supabase()
 
 
 # ── Total capital — Supabase first, .env second, fallback last ──

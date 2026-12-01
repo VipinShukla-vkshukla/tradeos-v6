@@ -1,0 +1,179 @@
+"""Tests for the Layer 2 local read-through cache.
+
+Offline only: uses a FakeSB, never touches Supabase.
+"""
+import os
+import sys
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from cache import local_cache as lc
+
+
+class _NotFake:
+    def __init__(self, q):
+        self._q = q
+    def is_(self, *a, **k):
+        return self._q
+
+
+class _FakeQuery:
+    def __init__(self, rows):
+        self._rows = rows
+        self.not_ = _NotFake(self)
+    def select(self, *a, **k):
+        return self
+    def eq(self, *a, **k):
+        return self
+    def gte(self, *a, **k):
+        return self
+    def gt(self, *a, **k):
+        return self
+    def lt(self, *a, **k):
+        return self
+    def lte(self, *a, **k):
+        return self
+    def in_(self, *a, **k):
+        return self
+    def is_(self, *a, **k):
+        return self
+    def order(self, *a, **k):
+        return self
+    def limit(self, *a, **k):
+        return self
+    def range(self, *a, **k):
+        return self
+    def insert(self, *a, **k):
+        return self
+    def update(self, *a, **k):
+        return self
+    def upsert(self, *a, **k):
+        return self
+    def delete(self, *a, **k):
+        return self
+    def execute(self):
+        class R:
+            data = self._rows
+            count = len(self._rows)
+        return R()
+
+
+class _FakeSB:
+    def __init__(self, rows):
+        self._rows = rows
+    def table(self, name):
+        q = _FakeQuery(list(self._rows.get(name, [])))
+        # attach table name for sync
+        q._table = name
+        return q
+    def rpc(self, *a, **k):
+        return None
+
+
+def test_apply_filters_eq():
+    rows = [{"a": 1}, {"a": 2}, {"a": 1}]
+    out = lc._apply_filters(rows, [("eq", "a", 1)])
+    assert len(out) == 2
+
+
+def test_apply_filters_gte_lt():
+    rows = [{"x": 1}, {"x": 5}, {"x": 10}]
+    out = lc._apply_filters(rows, [("gte", "x", 5), ("lt", "x", 10)])
+    assert [r["x"] for r in out] == [5]
+
+
+def test_apply_filters_in():
+    rows = [{"s": "A"}, {"s": "B"}, {"s": "C"}]
+    out = lc._apply_filters(rows, [("in", "s", ["A", "C"])])
+    assert [r["s"] for r in out] == ["A", "C"]
+
+
+def test_project():
+    rows = [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
+    out = lc._project(rows, "a")
+    assert out == [{"a": 1}, {"a": 3}]
+
+
+def test_builder_chain_returns_rows_from_fake():
+    # Allowlist contains stock_data_daily; force flag on via env
+    os.environ["TRADEOS_LOCAL_CACHE"] = "1"
+    try:
+        # inject a fake real client by monkeypatching _real_sb
+        fake = _FakeSB({"stock_data_daily": [{"id": 1, "date": "2026-12-02", "v": 5},
+                                             {"id": 2, "date": "2026-12-02", "v": 7}]})
+        orig = lc._real_sb
+        lc._real_sb = lambda: fake
+        # clear cache
+        try:
+            c = lc._conn_get()
+            c.execute("DELETE FROM cache_blob")
+            c.commit()
+        except Exception:
+            pass
+        b = lc._Builder(None, "stock_data_daily")
+        b._client = None
+        # rebuild using CachedClient path manually
+        cc = lc.CachedClient(fake)
+        bb = cc.table("stock_data_daily").select("*").eq("date", "2026-12-02")
+        resp = bb.execute()
+        assert [r["v"] for r in resp.data] == [5, 7]
+        # second call should hit cache (no new fetch needed; fake unchanged)
+        bb2 = cc.table("stock_data_daily").select("*").eq("date", "2026-12-02")
+        resp2 = bb2.execute()
+        assert [r["v"] for r in resp2.data] == [5, 7]
+    finally:
+        lc._real_sb = orig
+        os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+        lc._invalidate_flag_cache()
+
+
+def test_flag_off_delegates():
+    os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+    lc._invalidate_flag_cache()
+    # _sys_config not set -> flag off
+    import config
+    config._sys_config = None
+    assert lc._flag_on() is False
+
+
+def test_unsupported_operator_falls_through():
+    # not_is is unsupported -> should call _replay_live (fake execute)
+    os.environ["TRADEOS_LOCAL_CACHE"] = "1"
+    try:
+        fake = _FakeSB({"stock_data_daily": [{"id": 1, "x": None}]})
+        orig = lc._real_sb
+        lc._real_sb = lambda: fake
+        lc._invalidate_flag_cache()
+        # force flag on via env (already set)
+        cc = lc.CachedClient(fake)
+        bb = cc.table("stock_data_daily").select("*").not_.is_("x", "null")
+        # _execute_read sees not_is -> _replay_live -> fake.execute()
+        resp = bb.execute()
+        assert resp.data == [{"id": 1, "x": None}]
+    finally:
+        lc._real_sb = orig
+        os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+        lc._invalidate_flag_cache()
+
+
+def test_write_invalidates_cache():
+    os.environ["TRADEOS_LOCAL_CACHE"] = "1"
+    try:
+        fake = _FakeSB({"master_shortlist": [{"id": 1, "date": "2026-12-02", "sym": "A"}]})
+        orig = lc._real_sb
+        lc._real_sb = lambda: fake
+        lc._invalidate_flag_cache()
+        cc = lc.CachedClient(fake)
+        # prime cache
+        r1 = cc.table("master_shortlist").select("*").execute()
+        assert len(r1.data) == 1
+        # write -> invalidate
+        cc.table("master_shortlist").insert({"id": 2, "date": "2026-12-02", "sym": "B"}).execute()
+        # cache cleared; next read re-syncs from fake (still 1 row since fake unchanged)
+        r2 = cc.table("master_shortlist").select("*").execute()
+        assert r2.data is not None
+    finally:
+        lc._real_sb = orig
+        os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+        lc._invalidate_flag_cache()

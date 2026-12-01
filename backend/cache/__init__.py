@@ -1,0 +1,1 @@
+"""Local read-through cache for Supabase REST reads (Layer 2)."""
