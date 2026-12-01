@@ -192,19 +192,18 @@ def place(symbol: str, side: str, qty: int, order_type: str,
     return f
 
 
-def capacity(framework: str = "INTRADAY", sb=None, order_value: float = 0.0) -> tuple[bool, str, float]:
+def capacity(framework: str = "INTRADAY", sb=None, order_value: float = 0.0,
+             mode: str = "PAPER") -> tuple[bool, str, float]:
     """
-    Is there room for another paper position?
+    Is there room for another position?
 
     Returns (allowed, reason, cash_left). Capital is config.capital_for(framework)
     — the SAME sleeve the live sizing formula reads, not a second number that can
-    silently drift from it. Until 07-Aug-2026 this read its own `paper_starting_
-    capital` key instead: introduced 31-Jul-2026, before capital_for()'s book-
-    sleeve mechanism existed at all (05/06-Aug), and never migrated once it did.
-    Concretely, that gap meant a ₹20,000 paper_starting_capital sat next to an
-    intraday_capital of ₹1,00,000 — the dashboard's "Capital" field — silently
-    capping paper deployment at a fifth of what the operator could see was
-    configured, with no warning either number was even involved.
+    silently drift from it.
+
+    `mode` selects which book to read: "PAPER" (default, for simulated entries)
+    or "LIVE" (for real orders). The capital cap (deployed + order_value <= cap)
+    is enforced identically for both so paper and live can never diverge.
 
     capital_for() already keeps paper capital notional and separate from the
     real account (swing sizes against the whole account while intraday stays
@@ -212,34 +211,37 @@ def capacity(framework: str = "INTRADAY", sb=None, order_value: float = 0.0) -> 
     reading it here instead of a parallel key.
 
     Concentration is still enforced, scoped to THIS book only — deployed value
-    from the OTHER framework's paper positions must not eat into this book's
-    cap. Pooling that sum was the same shape as every other book-pooling bug
-    found this session (alloc_max_slots, check_new_entry); harmless today only
-    because swing has never run in PAPER mode, exactly like those others were
-    harmless only until the condition that exposed them arrived.
+    from the OTHER framework's positions must not eat into this book's cap.
     """
     sb = sb or get_supabase()
     cap = capital_for(framework)
-    max_open = cfg_int("paper_max_open_positions", 5)
     try:
         rows = (sb.table("open_positions")
                   .select("symbol,invested_value,framework")
-                  .eq("mode", "PAPER").eq("status", "ACTIVE").execute().data or [])
+                  .eq("mode", mode).eq("status", "ACTIVE").execute().data or [])
     except Exception as e:
-        return False, f"could not read paper book: {e}", 0.0
+        return False, f"could not read {mode} book: {e}", 0.0
 
     mine = [r for r in rows if (r.get("framework") or "").upper() == framework.upper()]
     deployed = sum(float(r.get("invested_value") or 0) for r in mine)
     left = cap - deployed
 
-    if len(mine) >= max_open:
-        return False, f"{len(mine)} paper {framework} positions already open (cap {max_open})", left
+    # Slot count is a paper-only concern; live slot caps live in decide()'s
+    # check_new_entry() (max_positions_*) and are enforced before preflight().
+    if mode == "PAPER":
+        max_open = cfg_int("paper_max_open_positions", 5)
+        if len(mine) >= max_open:
+            return False, f"{len(mine)} paper {framework} positions already open (cap {max_open})", left
     if left <= 0:
-        return False, f"paper capital exhausted — ₹{deployed:,.0f} of ₹{cap:,.0f} deployed", left
+        label = "paper capital" if mode == "PAPER" else f"{mode.lower()} capital"
+        return False, f"{label} exhausted — ₹{deployed:,.0f} of ₹{cap:,.0f} deployed", left
     if order_value > 0.0 and order_value > left + 1e-6:
-        return False, (f"order ₹{order_value:,.0f} would exceed paper capital: "
-                       f"₹{deployed:,.0f} + ₹{order_value:,.0f} > ₹{cap:,.0f} (swing_capital)"), left
-    return True, f"₹{left:,.0f} of paper capital free", left
+        label = "paper capital" if mode == "PAPER" else f"{mode.lower()} capital"
+        return False, (f"order ₹{order_value:,.0f} would exceed {label}: "
+                       f"₹{deployed:,.0f} + ₹{order_value:,.0f} > ₹{cap:,.0f} "
+                       f"({framework}_capital)"), left
+    label = "paper capital" if mode == "PAPER" else f"{mode.lower()} capital"
+    return True, f"₹{left:,.0f} of {label} free", left
 
 
 def close_position(symbol: str, exit_price: float, reason: str, detail: str,

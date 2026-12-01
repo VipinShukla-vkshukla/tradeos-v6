@@ -518,7 +518,10 @@ def preflight(req: OrderRequest, sb=None, framework: str = "SWING") -> OrderResu
         # paper book can never behave differently from the live book.
         if req.side == "BUY":
             from execution.paper_broker import capacity
-            cap_allowed, cap_why, _cap_left = capacity(fw, sb, order_value=value)
+            from execution.gates import is_paper
+            cap_mode = "PAPER" if is_paper(fw) else "LIVE"
+            cap_allowed, cap_why, _cap_left = capacity(fw, sb, order_value=value,
+                                                       mode=cap_mode)
             if not cap_allowed:
                 return OrderResult(False, None, cap_why, "CAPITAL_CAP")
 

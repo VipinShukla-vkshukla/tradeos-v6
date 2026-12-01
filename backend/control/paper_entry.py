@@ -168,7 +168,8 @@ def run(sb=None, notifier=None) -> dict:
             result["reasons"]["NO_SIZE"] = result["reasons"].get("NO_SIZE", 0) + 1
             continue
 
-        allowed, why, _left = paper_broker.capacity("SWING", sb)
+        order_value = qty * float(d.live_price or 0)
+        allowed, why, _left = paper_broker.capacity("SWING", sb, order_value=order_value)
         if not allowed:
             logger.info(f"  📄 swing paper skip {sym} — {why}")
             break
