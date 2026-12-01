@@ -92,8 +92,8 @@ def place_order(signal: dict, approved_by: str = "TELEGRAM") -> dict:
     if not risk["eligible"]:
         return {"success": False, "error": f"Risk check failed: {risk['reason']}"}
 
-    # Gate 3: size the position
-    sizing = calculate_position_size(sym, entry_price, atr)
+    # Gate 3: size the position — swing sizes against swing_capital, not TOTAL_CAPITAL
+    sizing = calculate_position_size(sym, entry_price, atr, framework="SWING")
     if sizing.quantity <= 0:
         return {"success": False, "error": "Position size calculated as 0"}
 

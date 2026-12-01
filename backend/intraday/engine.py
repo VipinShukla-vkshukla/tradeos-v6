@@ -4481,7 +4481,8 @@ class IntradayEngine:
 
         if not live:
             from execution import paper_broker
-            allowed, why, _ = paper_broker.capacity("SWING", self.sb)
+            order_value = qty * ltp
+            allowed, why, left = paper_broker.capacity("SWING", self.sb, order_value=order_value)
             if not allowed:
                 logger.info(f"  📄 swing paper skip {sym} — {why}")
                 return

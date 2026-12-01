@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # rather than placing an order, live or otherwise. Found while wiring
 # execution_engine.py::place_order() through order_manager.place() (Phase 2a
 # of the swing framework evolution blueprint).
-from config import get_supabase, cfg_float, cfg_int, TOTAL_CAPITAL, logger
+from config import get_supabase, cfg_float, cfg_int, TOTAL_CAPITAL, capital_for, logger
 
 
 @dataclass
@@ -41,13 +41,18 @@ def calculate_position_size(
     atr: float,
     atr_multiplier: float = 2.0,
     max_risk_pct: float = 1.5,
+    framework: str = "SWING",
 ) -> PositionSizing:
     """
     ATR-based position sizing.
     Stop = entry - (atr_multiplier × ATR)
-    Qty = (Capital × max_risk_pct%) / (entry - stop)
+    Qty = (framework_capital × max_risk_pct%) / (entry - stop)
+
+    Sizes against the framework's own allocated capital (capital_for(framework)),
+    never against TOTAL_CAPITAL, so swing and intraday books can never spend
+    each other's rupees.
     """
-    capital = TOTAL_CAPITAL
+    capital = capital_for(framework)
     stop_loss   = round(entry_price - (atr * atr_multiplier), 2)
     risk_per_share = entry_price - stop_loss
     if risk_per_share <= 0:

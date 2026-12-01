@@ -156,6 +156,23 @@ def execute_auto_sell(
         return {"success": False, "error": f"invalid position for auto-sell: {sym} qty={qty}"}
 
     full_reason = f"AUTO_SELL: {reason}"
+
+    # PAPER MODE: simulate sell via paper_broker; never touch the live broker
+    if is_paper("SWING"):
+        from execution import paper_broker
+        ltp = float(position.get("current_price") or 0)
+        f = paper_broker.place(sym, "SELL", qty, "MARKET", None, ltp,
+                               product=paper_broker.product_for("SWING"))
+        return {
+            "success": f.ok,
+            "error": None if f.ok else f.message,
+            "order_id": f.order_id,
+            "auto_sell": True,
+            "symbol": sym,
+            "qty": qty,
+            "reason": full_reason,
+        }
+
     res = place_exit_order(sym, qty, reason=full_reason)
     res["auto_sell"] = True
     res["symbol"] = sym
@@ -189,6 +206,22 @@ def execute_auto_buy(
 
     if not sym or entry_price <= 0:
         return {"success": False, "error": f"invalid candidate for auto-buy: {sym} price={entry_price}"}
+
+    # PAPER MODE: simulate buy via paper_broker; never touch the live broker
+    if is_paper("SWING"):
+        from execution import paper_broker
+        atr = entry_price * atr_pct / 100
+        sizing = calculate_position_size(sym, entry_price, atr, framework="SWING")
+        qty = sizing.quantity
+        f = paper_broker.place(sym, "BUY", qty, "MARKET", None, entry_price,
+                               product=paper_broker.product_for("SWING"))
+        return {
+            "success": f.ok,
+            "error": None if f.ok else f.message,
+            "order_id": f.order_id,
+            "auto_buy": True,
+            "symbol": sym,
+        }
 
     signal = {
         "symbol": sym,
@@ -297,6 +330,22 @@ def execute_one_tap_swap(
         f"AUTO-SELL leg done: {sell_sym} qty={sell_result.get('qty')} "
         f"order={sell_result.get('order_id')}"
     )
+
+    # ── Tier 1: after sell frees capital, verify the buy fits swing_capital ──
+    buy_sym = str(buy_candidate.get("symbol", ""))
+    buy_entry_price = float(buy_candidate.get("current_price") or buy_candidate.get("planned_entry") or 0)
+    _atr = buy_entry_price * atr_pct / 100
+    _sizing = calculate_position_size(buy_sym, buy_entry_price, _atr, framework="SWING")
+    _buy_value = buy_entry_price * _sizing.quantity
+    from execution.paper_broker import capacity
+    _allowed, _why, _left = capacity("SWING", sb, order_value=_buy_value)
+    if not _allowed:
+        return SwapExecutionResult(
+            proposal_key=key,
+            status="BLOCKED",
+            blocked_reason=f"post-sell capital check failed: {_why}",
+            sell_result=sell_result,
+        )
 
     # ── Tag the exiting position as swapped ───────────────────────────────
     # Audit trail: mark exactly when this position leaves the book as part of

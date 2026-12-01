@@ -192,7 +192,7 @@ def place(symbol: str, side: str, qty: int, order_type: str,
     return f
 
 
-def capacity(framework: str = "INTRADAY", sb=None) -> tuple[bool, str, float]:
+def capacity(framework: str = "INTRADAY", sb=None, order_value: float = 0.0) -> tuple[bool, str, float]:
     """
     Is there room for another paper position?
 
@@ -236,6 +236,9 @@ def capacity(framework: str = "INTRADAY", sb=None) -> tuple[bool, str, float]:
         return False, f"{len(mine)} paper {framework} positions already open (cap {max_open})", left
     if left <= 0:
         return False, f"paper capital exhausted — ₹{deployed:,.0f} of ₹{cap:,.0f} deployed", left
+    if order_value > 0.0 and order_value > left + 1e-6:
+        return False, (f"order ₹{order_value:,.0f} would exceed paper capital: "
+                       f"₹{deployed:,.0f} + ₹{order_value:,.0f} > ₹{cap:,.0f} (swing_capital)"), left
     return True, f"₹{left:,.0f} of paper capital free", left
 
 

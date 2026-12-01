@@ -165,7 +165,13 @@ export function IntradayTab() {
   }, [beat]);
   const idleOffHours = !live && !expectedUp;
 
-  const phase = parseFloat(gates['intraday_autonomy_phase'] ?? '2');
+  // Intraday autonomy phase, read live from Supabase system_config key
+  // `intraday_autonomy_phase` (NOT `autonomy_phase`, TradeOS's separate
+  // system-wide Phase 4 flag). null = not loaded / key absent / unparseable —
+  // shown as "?", NOT silently rendered as phase 2 (that was the bug).
+  const phaseRaw = gates['intraday_autonomy_phase'];
+  const phaseNum = phaseRaw != null ? parseFloat(phaseRaw) : NaN;
+  const phase: number | null = Number.isFinite(phaseNum) ? phaseNum : null;
   const gttOn = (gates['intraday_gtt_enabled'] ?? 'false') === 'true';
   const ordersOn = (gates['intraday_orders_enabled'] ?? 'false') === 'true';
 
@@ -223,7 +229,7 @@ export function IntradayTab() {
           </div>
           <div className="flex items-center gap-1.5 text-[11px]">
             <span className="px-2 py-1 rounded bg-muted text-muted-foreground">
-              Phase {phase.toFixed(1)}
+              Phase {phase != null ? phase.toFixed(1) : '?'}
             </span>
             <span className={`px-2 py-1 rounded ${gttOn
               ? 'bg-profit/15 text-profit' : 'bg-muted text-muted-foreground'}`}
@@ -258,11 +264,16 @@ export function IntradayTab() {
               icon={<Ban className="h-4 w-4" />}
               description={blocked > 0 ? 'Orders stopped by a risk rail' : 'No rail triggered'}
               change={blocked > 0 ? { value: 'review below', type: 'decrease' } : undefined} />
-            <KPICard title="Autonomy" value={phase >= 3 ? 'Phase 3' : phase >= 2.5 ? 'Phase 2.5' : 'Phase 2'}
+            <KPICard title="Autonomy" value={phase == null ? 'Unknown'
+                : phase >= 4 ? 'Phase 4'
+                : phase >= 3 ? 'Phase 3'
+                : phase >= 2.5 ? 'Phase 2.5'
+                : 'Phase 2'}
               icon={<Activity className="h-4 w-4" />}
-              description={phase >= 3 ? 'Orders can be placed automatically'
-                : phase >= 2.5 ? 'Broker-side stops, no order placement'
-                : 'Monitor and notify only'} />
+              description={phase != null && phase >= 3 ? 'Orders can be placed automatically'
+                : phase != null && phase >= 2.5 ? 'Broker-side stops, no order placement'
+                : phase != null ? 'Monitor and notify only'
+                : 'Phase field not loaded'} />
           </>
         )}
       </div>
@@ -443,7 +454,7 @@ export function IntradayTab() {
         <DataGuard data={broker} isLoading={loading} error={errObj}
           loadingContent={<SkeletonTable rows={4} cols={6} />}
           emptyTitle="No broker activity"
-          emptyDescription="Nothing has been sent to Zerodha. At Phase 2.0 that is expected — the monitor notifies but never writes.">
+          emptyDescription="Nothing has been sent to Zerodha yet.">
           {(data) => (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">

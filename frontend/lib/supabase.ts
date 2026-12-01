@@ -743,13 +743,26 @@ export const queries = {
       approx_rows: number; pct_of_free_tier: number;
     }>('v_storage_usage', { order: { column: 'total_bytes', ascending: false }, limit: 200 }),
 
-  /** The intraday_* gates from system_config, so the UI shows the live phase. */
+  /**
+   * The intraday_* gates from system_config, so the UI shows the live phase.
+   *
+   * Reads the phase field `intraday_autonomy_phase` (system_config.key) —
+   * NOT `autonomy_phase`, which is TradeOS's separate system-wide Phase 4
+   * flag. Filtered server-side and NOT capped at an arbitrary page:
+   * system_config holds ~700 rows, so a bare `limit:500` with no order
+   * silently dropped `intraday_autonomy_phase` from the result and the
+   * monitor fell back to phase 2 even though Supabase says 4.0. Errors are
+   * surfaced rather than rendered as silent defaults.
+   */
   getIntradayGates: async () => {
-    const { data } = await queryTable<{ key: string; value: string }>(
-      'system_config', { select: 'key,value', limit: 500 },
-    );
     const g: Record<string, string> = {};
-    for (const r of data ?? []) {
+    if (!supabase) return g;
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('key,value')
+      .or('key.like.intraday_%,key.like.gtt_%');
+    if (error) throw new Error(error.message || 'failed to load intraday gates');
+    for (const r of (data ?? []) as { key: string; value: string }[]) {
       if (r.key.startsWith('intraday_') || r.key.startsWith('gtt_')) g[r.key] = r.value;
     }
     return g;
