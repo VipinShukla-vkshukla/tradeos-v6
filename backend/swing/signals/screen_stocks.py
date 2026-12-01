@@ -451,7 +451,7 @@ def run_ctl(stock_map, sector_rank, cfg_ctl):
 
         results[sym] = round(score, 1)
 
-    logger.info(f"  CTL: {len(results)} candidates")
+    logger.debug(f"  CTL: {len(results)} candidates")
     return results
 
 
@@ -532,7 +532,7 @@ def run_sbs(stock_map: dict, sector_rank: dict, cfg_sbs: dict) -> dict:
 
         results[sym] = round(score, 1)
 
-    logger.info(f"  SBS: {len(results)} candidates")
+    logger.debug(f"  SBS: {len(results)} candidates")
     return results
 
 
@@ -612,7 +612,7 @@ def run_tpo(ctl_results: dict, stock_map: dict, cfg_tpo: dict, regime_name: str)
 
         results[sym] = round(score, 1)
 
-    logger.info(f"  TPO: {len(results)} candidates")
+    logger.debug(f"  TPO: {len(results)} candidates")
     return results
 
 
@@ -689,7 +689,7 @@ def run_vbd(stock_map: dict, sector_rank: dict) -> dict:
         if score >= 55:
             results[sym] = round(score, 1)
 
-    logger.info(f"  VBD: {len(results)} candidates")
+    logger.debug(f"  VBD: {len(results)} candidates")
     return results
 
 
@@ -754,7 +754,7 @@ def run_iad(stock_map: dict, sector_rank: dict) -> dict:
         if score >= min_score:
             results[sym] = round(score, 1)
 
-    logger.info(f"  IAD: {len(results)} candidates")
+    logger.debug(f"  IAD: {len(results)} candidates")
     return results
 
 
@@ -808,7 +808,7 @@ def run_rsb(stock_map: dict, sector_rank: dict) -> dict:
         if score >= 55:
             results[sym] = round(score, 1)
 
-    logger.info(f"  RSB: {len(results)} candidates")
+    logger.debug(f"  RSB: {len(results)} candidates")
     return results
 
 
@@ -911,7 +911,7 @@ def run_mom_continuation(stock_map: dict, sector_rank: dict, regime_name: str) -
         if score >= min_score:
             results[sym] = round(score, 1)
 
-    logger.info(f"  MOM: {len(results)} candidates"
+    logger.debug(f"  MOM: {len(results)} candidates"
                 + (" [RECOVERING strict mode]" if recovering_mode else ""))
     return results
 
@@ -1022,7 +1022,7 @@ def run_reversal_setup(stock_map, sector_rank, regime_name):
         if score >= min_score:
             results[sym] = round(score, 1)
 
-    logger.info(f"  RVS: {len(results)} candidates")
+    logger.debug(f"  RVS: {len(results)} candidates")
     return results
 
 
@@ -1098,7 +1098,7 @@ def run_sector_rotation(stock_map: dict, sector_rank: dict, regime_name: str) ->
         if score >= 55:
             results[sym] = round(score, 1)
 
-    logger.info(f"  SEC: {len(results)} candidates"
+    logger.debug(f"  SEC: {len(results)} candidates"
                 + (" [top 3 sectors only]" if regime_name == "RECOVERING" else ""))
     return results
 

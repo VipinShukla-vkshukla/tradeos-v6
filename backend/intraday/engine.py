@@ -5648,6 +5648,14 @@ class IntradayEngine:
     def act_on_candidates(self, entries: list[dict]) -> None:
         self._surface_entry_alerts(entries)
 
+        # Snapshot the swap count once per call. `swap_executions` is written by
+        # swap_execution.execute_one_tap_swap(), not from this loop, so the value
+        # cannot change between iterations — this is exactly the old behaviour.
+        # It was previously one Supabase read per SLOT_FULL candidate (~74k/day).
+        swap_enabled = cfg_bool("swing_swap_enabled", False)
+        max_swaps = cfg_int("swing_max_swaps_per_day", 2)
+        swaps_today: int | None = None
+
         for e in entries:
             state = e.get("state")
             c = e.get("candidate")
@@ -5671,9 +5679,8 @@ class IntradayEngine:
                 # swing_max_swaps_per_day does NOT count against swing_max_new_per_day.
                 # Uses existing swap infrastructure: swap_recommendations.py,
                 # swap_execution.py, swap_store in engine.py.
-                swap_enabled = cfg_bool("swing_swap_enabled", False)
-                swaps_today = self._count_swaps_today()
-                max_swaps = cfg_int("swing_max_swaps_per_day", 2)
+                if swaps_today is None:
+                    swaps_today = self._count_swaps_today()
                 swap_slots_available = max(0, max_swaps - swaps_today) if swap_enabled else 0
 
                 try:
@@ -5686,7 +5693,8 @@ class IntradayEngine:
                     if self._swap_guardrails_ok(c, d):
                         self._maybe_enter_swap(c, d, ltp)
                     else:
-                        logger.info(
+                        # Per-candidate diagnostic: 74k lines/day at INFO.
+                        logger.debug(
                             f"  {c.get('symbol') if c else '?'}: swap blocked by "
                             f"guardrails — holding period / underwater check / "
                             f"per-symbol cap / exit R"

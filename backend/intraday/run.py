@@ -529,7 +529,12 @@ def main(once: bool = False, dry: bool = False) -> None:
                         slippage_exceed_count=slippage_exceed_count,
                         kill_switch_active=is_kill_switch_active(),
                         same_setup_rejected_days=same_setup_rejected_days,
-                        sb=sb,
+                        # Cross-day trend counters are log text only, but each
+                        # cycle wrote four SELECT-then-UPDATE pairs to
+                        # system_config (~15k Supabase requests/day). Passing
+                        # None keeps the rest of the gap report intact and
+                        # skips only those counters.
+                        sb=None,
                     )
                 else:
                     # An ACTIVE instance that cannot see prices is not merely
