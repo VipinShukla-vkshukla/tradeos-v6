@@ -76,6 +76,7 @@ APPEND_DATE_WINDOW: dict[str, int] = {
 SNAPSHOT_RETRY_SEC = 60
 SNAPSHOT_TTL_SEC = 24 * 3600   # session-long, invalidated on date change
 APPEND_TTL_SEC = 300            # matches slow timer
+PAGE = 1000                     # PostgREST default/max page; always paginate
 
 _lock = threading.RLock()
 _conn: Optional[sqlite3.Connection] = None
@@ -179,20 +180,26 @@ def _store(table: str, rows: list, watermark):
 
 def _sync_snapshot(table: str, sb) -> list[dict]:
     try:
-        q = sb.table(table).select("*")
         spec = SNAPSHOT_WINDOW.get(table)
-        if spec:
-            col, op, days = spec
-            if op == "gte":
-                q = q.gte(col, _days_ago(days))
-            elif op == "eq" and days == 0:
-                q = q.eq(col, _today())
-        res = q.execute()
-        rows = res.data or []
+        rows: list[dict] = []
+        offset = 0
+        while True:
+            q = sb.table(table).select("*")
+            if spec:
+                col, op, days = spec
+                if op == "gte":
+                    q = q.gte(col, _days_ago(days))
+                elif op == "eq" and days == 0:
+                    q = q.eq(col, _today())
+            res = q.range(offset, offset + PAGE - 1).execute()
+            batch = res.data or []
+            rows.extend(batch)
+            if len(batch) < PAGE:
+                break
+            offset += PAGE
         # retry soon if empty
         if not rows:
             _store(table, rows, None)
-            # mark stale by backdating synced_at via direct update
             try:
                 c = _conn_get()
                 c.execute("UPDATE cache_blob SET synced_at=? WHERE table_name=?", (time.time() - SNAPSHOT_TTL_SEC + SNAPSHOT_RETRY_SEC, table))
@@ -209,20 +216,32 @@ def _sync_snapshot(table: str, sb) -> list[dict]:
 def _sync_append(table: str, sb, existing: list, wm) -> list[dict]:
     wm_col = WATERMARK_COL.get(table, "id")
     try:
-        q = sb.table(table).select("*")
-        if wm is not None:
-            q = q.gt(wm_col, wm)
-        else:
-            date_col = APPEND_DATE_COL.get(table)
-            days = APPEND_DATE_WINDOW.get(table, APPEND_SYNC_WINDOW_DAYS)
-            cutoff = _days_ago(days)
-            if date_col:
-                try:
-                    q = q.gte(date_col, cutoff)
-                except Exception:
-                    pass
-        res = q.execute()
-        new_rows = res.data or []
+        new_rows: list[dict] = []
+        offset = 0
+        while True:
+            q = sb.table(table).select("*")
+            if wm is not None:
+                q = q.gt(wm_col, wm)
+            else:
+                date_col = APPEND_DATE_COL.get(table)
+                days = APPEND_DATE_WINDOW.get(table, APPEND_SYNC_WINDOW_DAYS)
+                cutoff = _days_ago(days)
+                if date_col:
+                    try:
+                        q = q.gte(date_col, cutoff)
+                    except Exception:
+                        pass
+            # stable pagination
+            try:
+                q = q.order(wm_col, desc=False)
+            except Exception:
+                pass
+            res = q.range(offset, offset + PAGE - 1).execute()
+            batch = res.data or []
+            new_rows.extend(batch)
+            if len(batch) < PAGE:
+                break
+            offset += PAGE
         if not new_rows:
             _store(table, existing, wm)
             return existing

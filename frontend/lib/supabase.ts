@@ -122,6 +122,51 @@ if (typeof window !== 'undefined') {
   (window as any).__tradeosSupabaseUsage = { getSupabaseUsageReport, resetSupabaseUsageReport };
 }
 
+const CACHE_READ_ALLOWLIST = new Set([
+  'stock_data_daily',
+  'sector_strength',
+  'market_regime',
+  'master_shortlist',
+  'safety_lists',
+  'nse_holidays',
+  'event_calendar',
+  'intraday_setups',
+  'signal_output_daily',
+  'allocation_decisions',
+  'intraday_broker_log',
+  'swing_same_day_candidates',
+]);
+
+async function tryCacheRead<T>(
+  table: string,
+  options?: {
+    select?: string;
+    filter?: Record<string, unknown>;
+    order?: { column: string; ascending?: boolean };
+    limit?: number;
+    offset?: number;
+  }
+): Promise<{ hit: true; data: T[] | null; count: number | null } | { hit: false }> {
+  if (!CACHE_READ_ALLOWLIST.has(table)) return { hit: false };
+  if (typeof window === 'undefined') return { hit: false }; // only client-side; SSR/route handlers use supabase directly
+  try {
+    const res = await fetch('/api/cache-read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ table, ...options, count: 'exact' }),
+      cache: 'no-store',
+    });
+    if (!res.ok) return { hit: false };
+    const j = await res.json();
+    if (j?.source === 'cache') {
+      return { hit: true, data: (j.data ?? null) as T[] | null, count: j.count ?? null };
+    }
+  } catch {
+    // fall through to Supabase
+  }
+  return { hit: false };
+}
+
 export async function queryTable<T>(
   table: string,
   options?: {
@@ -132,6 +177,15 @@ export async function queryTable<T>(
     offset?: number;
   }
 ): Promise<{ data: T[] | null; error: Error | null; count: number | null }> {
+  const cached = await tryCacheRead<T>(table, options);
+  if (cached.hit) {
+    try {
+      const rows = Array.isArray(cached.data) ? cached.data.length : 0;
+      recordSupabaseUsage({ table: `${table} [cache]`, rows, approxBytes: 0, at: Date.now() });
+    } catch { /* ignore */ }
+    return { data: cached.data, error: null, count: cached.count };
+  }
+
   if (!supabase) {
     return { data: null, error: new Error('Supabase not configured'), count: null };
   }
