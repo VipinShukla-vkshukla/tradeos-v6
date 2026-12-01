@@ -64,18 +64,24 @@ def capital_status(sb=None, persist: bool = True) -> dict:
     # No new Supabase columns — these are extra keys in the existing JSON value.
     try:
         from execution.gates import is_paper as _is_paper
-        paper_mode = bool(_is_paper("SWING") and _is_paper("INTRADAY"))
+        paper_swing = bool(_is_paper("SWING"))
+        paper_intraday = bool(_is_paper("INTRADAY"))
+        paper_mode = bool(paper_swing and paper_intraday)
     except Exception:
+        paper_swing = False
+        paper_intraday = False
         paper_mode = False
-    if paper_mode:
-        effective_configured = float(capital_for("SWING") + capital_for("INTRADAY"))
-    else:
-        effective_configured = float(TOTAL_CAPITAL)
+    # Effective configured capital is always the sum of the two sleeves, so
+    # paper and live (and mixed) configurations are evaluated against the
+    # same notional basis. paper_mode only controls severity suppression.
+    effective_configured = float(capital_for("SWING") + capital_for("INTRADAY"))
 
     out = {
         "configured":          round(effective_configured, 2),
         "configured_total_capital": round(float(TOTAL_CAPITAL), 2),
         "paper_mode":          paper_mode,
+        "paper_mode_swing":    paper_swing,
+        "paper_mode_intraday": paper_intraday,
         "is_fallback":         CAPITAL_IS_FALLBACK,
         # WHICH MACHINE believes this. TOTAL_CAPITAL comes from a per-machine
         # .env, but it describes the ACCOUNT — one book, one number. Two hosts
@@ -135,9 +141,10 @@ def capital_status(sb=None, persist: bool = True) -> dict:
     tol_pct = cfg_float("capital_tolerance_pct", 10.0)
     block_pct = cfg_float("capital_block_pct", 25.0)
 
+    mixed_mode = bool(paper_swing != paper_intraday)
     if paper_mode:
-        # Paper books size against notional sleeves, not broker cash — a shortfall
-        # here is informational, never a BLOCK.
+        # Both paper: notional sleeves vs broker is informational; keep
+        # severity visible (WARN/OK) but never BLOCK.
         if abs(gap_pct) <= tol_pct:
             out["severity"] = "OK"
             out["message"]  = (f"Paper mode: effective configured Rs "
@@ -150,6 +157,22 @@ def capital_status(sb=None, persist: bool = True) -> dict:
                                f"{effective_configured:,.0f} (swing+intraday sleeves) "
                                f"vs broker Rs {total:,.0f}. Broker cash is not consumed "
                                f"by paper positions — informational only.")
+    elif mixed_mode:
+        # Mixed paper/live: comparison mixes notional and real capital, so
+        # never BLOCK (could be false positive), but do WARN on large gaps.
+        if abs(gap_pct) <= tol_pct:
+            out["severity"] = "OK"
+            out["message"]  = (f"Mixed mode (swing={'PAPER' if paper_swing else 'LIVE'}, "
+                               f"intraday={'PAPER' if paper_intraday else 'LIVE'}): "
+                               f"configured Rs {effective_configured:,.0f} vs broker "
+                               f"Rs {total:,.0f} — within {tol_pct:.0f}%.")
+        else:
+            out["severity"] = "WARN"
+            out["message"]  = (f"Mixed mode (swing={'PAPER' if paper_swing else 'LIVE'}, "
+                               f"intraday={'PAPER' if paper_intraday else 'LIVE'}): "
+                               f"configured Rs {effective_configured:,.0f} vs broker "
+                               f"Rs {total:,.0f} ({gap_pct:+.0f}%). Comparison mixes "
+                               f"notional and real sleeves — not blocking.")
     elif abs(gap_pct) <= tol_pct:
         out["severity"] = "OK"
         out["message"]  = (f"Configured Rs {effective_configured:,.0f} vs broker "

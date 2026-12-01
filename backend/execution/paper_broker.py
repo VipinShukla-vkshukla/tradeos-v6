@@ -166,6 +166,27 @@ def place(symbol: str, side: str, qty: int, order_type: str,
     mode mix-up is visible rather than hidden in a separate table nobody reads.
     """
     sb = sb or get_supabase()
+    if (side or "").upper() == "BUY":
+        est_price = float(limit_price or ltp or 0)
+        allowed, why, _left = capacity(framework, sb, order_value=est_price * qty, mode="PAPER")
+        if not allowed:
+            f = PaperFill(False, None, None, 0, 0.0, why)
+            try:
+                sb.table("intraday_broker_log").insert({
+                    "ts": datetime.now(IST).isoformat(),
+                    "symbol": symbol,
+                    "channel": "PAPER",
+                    "action": "NOT_FILLED",
+                    "side": side,
+                    "ref_id": f.order_id,
+                    "price": f.fill_price,
+                    "quantity": 0,
+                    "detail": f"[{framework}] {reason} | {f.message}",
+                }).execute()
+            except Exception as e:
+                logger.debug(f"  paper log write failed: {e}")
+            logger.info(f"  📄 PAPER {side} {symbol} NOT FILLED — {f.message}")
+            return f
     f = simulate_fill(symbol, side, qty, order_type, limit_price, ltp,
                       product=product_for(framework))
 
@@ -226,12 +247,33 @@ def capacity(framework: str = "INTRADAY", sb=None, order_value: float = 0.0,
     deployed = sum(float(r.get("invested_value") or 0) for r in mine)
     left = cap - deployed
 
-    # Slot count is a paper-only concern; live slot caps live in decide()'s
-    # check_new_entry() (max_positions_*) and are enforced before preflight().
+    # Slot count: paper uses a fixed cap; LIVE uses the same framework
+    # slot caps as the live entry paths so a direct preflight/capacity
+    # caller cannot bypass the slot limit. No new config keys.
     if mode == "PAPER":
         max_open = cfg_int("paper_max_open_positions", 5)
         if len(mine) >= max_open:
             return False, f"{len(mine)} paper {framework} positions already open (cap {max_open})", left
+    else:
+        fw_u = framework.upper()
+        if fw_u == "SWING":
+            try:
+                regime_row = (sb.table("market_regime").select("regime")
+                              .order("date", desc=True).limit(1).execute().data or [])
+                regime = str((regime_row[0] or {}).get("regime") or "NEUTRAL").replace("_", " ").upper().strip()
+            except Exception:
+                regime = "NEUTRAL"
+            from config import get_max_positions
+            max_open = get_max_positions(regime)
+            cap_label = f"cap {max_open}, {regime}"
+        elif fw_u == "INTRADAY":
+            max_open = cfg_int("intraday_max_concurrent", cfg_int("intraday_max_new_per_day", 4))
+            cap_label = f"cap {max_open}"
+        else:
+            max_open = None
+            cap_label = "cap ?"
+        if max_open is not None and len(mine) >= max_open:
+            return False, f"{len(mine)} live {framework} positions already open ({cap_label})", left
     if left <= 0:
         label = "paper capital" if mode == "PAPER" else f"{mode.lower()} capital"
         return False, f"{label} exhausted — ₹{deployed:,.0f} of ₹{cap:,.0f} deployed", left

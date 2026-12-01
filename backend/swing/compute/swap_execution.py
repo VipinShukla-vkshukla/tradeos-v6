@@ -213,6 +213,10 @@ def execute_auto_buy(
         atr = entry_price * atr_pct / 100
         sizing = calculate_position_size(sym, entry_price, atr, framework="SWING")
         qty = sizing.quantity
+        from execution.paper_broker import capacity
+        _allowed, _why, _left = capacity("SWING", sb, order_value=entry_price * qty, mode="PAPER")
+        if not _allowed:
+            return {"success": False, "error": _why, "auto_buy": True, "symbol": sym}
         f = paper_broker.place(sym, "BUY", qty, "MARKET", None, entry_price,
                                product=paper_broker.product_for("SWING"))
         return {
@@ -338,7 +342,8 @@ def execute_one_tap_swap(
     _sizing = calculate_position_size(buy_sym, buy_entry_price, _atr, framework="SWING")
     _buy_value = buy_entry_price * _sizing.quantity
     from execution.paper_broker import capacity
-    _allowed, _why, _left = capacity("SWING", sb, order_value=_buy_value)
+    _mode = "PAPER" if is_paper("SWING") else "LIVE"
+    _allowed, _why, _left = capacity("SWING", sb, order_value=_buy_value, mode=_mode)
     if not _allowed:
         return SwapExecutionResult(
             proposal_key=key,

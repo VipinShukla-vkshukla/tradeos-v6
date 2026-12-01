@@ -165,13 +165,16 @@ def _today_totals(sb, framework: str = "SWING") -> tuple[int, float, float]:
             # to the ENTRIES log because they wrote a different channel/action pair.
             return act == "PLACED" or (ch == "PAPER" and act == "FILLED")
 
+        # Combined account cap only guards real money: simulated paper fills
+        # do not spend the account, so they must not consume the shared
+        # notional headroom (otherwise a paper book starves the live one).
         def _is_entry_buy_any_fw(r):
             ch = str(r.get("channel") or "").upper()
             act = str(r.get("action") or "").upper()
             side = str(r.get("side") or "").upper()
             if side != "BUY":
                 return False
-            return act == "PLACED" or (ch == "PAPER" and act == "FILLED")
+            return act == "PLACED"
 
         # Rows written before the framework column existed are NULL. Counting
         # them against whichever framework is asking is the conservative read:

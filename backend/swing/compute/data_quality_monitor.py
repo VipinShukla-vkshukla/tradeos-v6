@@ -586,12 +586,19 @@ def c12_positions_vs_regime_cap(sb, td):
     )
     regime  = (regime_row[0].get("regime") or "NEUTRAL").replace("_"," ").upper().strip() if regime_row else "NEUTRAL"
     max_pos = REGIME_MAX_POSITIONS.get(regime, 7)
-    current = sb.table("open_positions").select("symbol", count="exact").eq("status","ACTIVE").execute().count or 0
-    ok      = current <= max_pos
-    return _result("C12_positions_vs_regime_cap", ok, "INFO",
-        f"Open positions: {current}/{max_pos} for {regime} regime"
+    live_current = (sb.table("open_positions").select("symbol", count="exact")
+                    .eq("status", "ACTIVE").eq("mode", "LIVE").execute().count or 0)
+    paper_current = (sb.table("open_positions").select("symbol", count="exact")
+                     .eq("status", "ACTIVE").eq("mode", "PAPER").execute().count or 0)
+    # Regime cap guards real capital: measure the LIVE book. Paper positions
+    # are still reported for visibility but do not drive the verdict.
+    current = live_current
+    ok = current <= max_pos
+    sev = "WARN" if not ok else "INFO"
+    return _result("C12_positions_vs_regime_cap", ok, sev,
+        f"Open positions: live {live_current} / paper {paper_current} vs {max_pos} for {regime} regime"
         + (" — new entries blocked" if not ok else " ✅"),
-        value=f"{current}/{max_pos}")
+        value=f"{live_current}/{max_pos}")
 
 
 # ── C13: FII / Regime / Sizing Consistency ───────────────────────────────────

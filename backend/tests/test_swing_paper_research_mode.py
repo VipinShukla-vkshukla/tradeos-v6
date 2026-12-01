@@ -1,9 +1,8 @@
 """
-swing_paper_research_mode — on PAPER the swing book exists to collect trade
-data. From 09-Sep-2026 the allocator declined every swing proposal ("edge below
-the bar") and the paper book took no trades at all. Research mode records the
-allocator and market-exposure verdicts but does not let them block, ONLY while
-swing is PAPER. In LIVE the flag must change nothing.
+swing_paper_research_mode - when enabled, allocator and market-exposure
+verdicts are recorded but do not block swing entries. For paper/live parity,
+this relaxation applies identically in PAPER and LIVE when the flag is on;
+operators must be aware it relaxes gates in both modes.
 """
 
 from __future__ import annotations
@@ -30,9 +29,9 @@ def test_declined_swing_entry_permitted_in_paper_research_mode():
     assert ok and "research" in why.lower(), (ok, why)
 
 
-def test_live_ignores_research_mode():
+def test_live_applies_research_mode_for_parity():
     ok, why = _permit({**LIVE, **ON})
-    assert not ok, f"LIVE must keep the allocator veto: {why}"
+    assert ok and "research" in why.lower(), (ok, why)
 
 
 def test_paper_without_research_mode_keeps_the_veto():
@@ -50,14 +49,16 @@ def test_intraday_unaffected():
     assert not ok
 
 
-def test_exposure_recorded_not_applied_in_paper_research_mode():
+def test_exposure_recorded_not_applied_when_research_mode_on():
     from analysis.market_exposure import Exposure, for_entries
     corr = Exposure("CORRECTION", max_new=2, size_mult=0.5, reasons=("x",))
     with cfg_ctx({**PAPER, **ON}):
         assert for_entries(corr).state == "NORMAL"
     with cfg_ctx({**LIVE, **ON}):
-        assert for_entries(corr).state == "CORRECTION"
+        assert for_entries(corr).state == "NORMAL"
     with cfg_ctx(PAPER):
+        assert for_entries(corr).state == "CORRECTION"
+    with cfg_ctx(LIVE):
         assert for_entries(corr).state == "CORRECTION"
 
 
@@ -69,23 +70,25 @@ def test_daemon_and_simulate_route_exposure_through_for_entries():
     assert "for_entries(" in inspect.getsource(sim)
 
 
-def test_health_fails_if_research_mode_is_on_while_live():
+def test_health_warns_when_research_mode_is_on():
     from tools.health import research_mode_problem
     with cfg_ctx({**LIVE, **ON}):
         assert research_mode_problem()
     with cfg_ctx({**PAPER, **ON}):
+        assert research_mode_problem()
+    with cfg_ctx(PAPER):
         assert not research_mode_problem()
 
 
 TESTS = [
     ("declined swing entry permitted in paper research mode",
      test_declined_swing_entry_permitted_in_paper_research_mode),
-    ("LIVE ignores research mode", test_live_ignores_research_mode),
+    ("LIVE applies research mode for parity", test_live_applies_research_mode_for_parity),
     ("paper without research mode keeps the veto", test_paper_without_research_mode_keeps_the_veto),
     ("intraday allocator veto unaffected", test_intraday_unaffected),
-    ("exposure recorded, not applied, in paper research mode",
-     test_exposure_recorded_not_applied_in_paper_research_mode),
+    ("exposure recorded, not applied, when research mode on",
+     test_exposure_recorded_not_applied_when_research_mode_on),
     ("daemon and simulate route exposure through for_entries",
      test_daemon_and_simulate_route_exposure_through_for_entries),
-    ("health fails if research mode is on while LIVE", test_health_fails_if_research_mode_is_on_while_live),
+    ("health warns when research mode is on", test_health_warns_when_research_mode_is_on),
 ]

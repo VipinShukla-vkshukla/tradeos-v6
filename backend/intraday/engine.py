@@ -2488,8 +2488,8 @@ class IntradayEngine:
                                       for r in (getattr(self, "_regime_history", []) or [])[:5]]
                     so_d = evaluate_scale_out(
                         p, float(ltp), regime=regime,
-                        total_capital=capital_for("SWING"),
-                        available_cash=capital_for("SWING"),
+                        total_capital=capital_for(p.get("framework", "SWING")),
+                        available_cash=capital_for(p.get("framework", "SWING")),
                         regime_history=getattr(self, "_regime_history", []))
                     if so_d["action"] == "SCALE_OUT":
                         actions.append({"position": p, "decision": so_d, "ltp": float(ltp)})
@@ -2657,9 +2657,10 @@ class IntradayEngine:
 
             setup_quality = float((sig or {}).get("setup_quality", 0.5) or 0.5)
 
+            fw = p.get("framework", "SWING")
             d = evaluate_scale_in(p, ltp, tq, self._swing_positions(),
-                                  regime=regime, total_capital=capital_for("SWING"),
-                                  available_cash=capital_for("SWING"),
+                                  regime=regime, total_capital=capital_for(fw),
+                                  available_cash=capital_for(fw),
                                   regime_confidence=regime_confidence,
                                   session_pnl_pct=session_pnl_pct,
                                   recent_win_rate=recent_win_rate,
@@ -2726,6 +2727,11 @@ class IntradayEngine:
 
         if not live:
             from execution import paper_broker
+            from execution.paper_broker import capacity
+            _allowed, _why, _left = capacity("SWING", self.sb, order_value=qty * ltp, mode="PAPER")
+            if not _allowed:
+                logger.info(f"  {sym}: scale-in paper skip — {_why}")
+                return
             f = paper_broker.simulate_fill(sym, "BUY", qty, "LIMIT", limit, ltp,
                                            product=paper_broker.product_for("SWING"))
             if not f.ok:
@@ -4015,7 +4021,9 @@ class IntradayEngine:
                 n_today, _m, _a = self._today_totals_cached("SWING")
             except Exception:
                 n_today = 0
-            room = (not slot_full) and n_today < cfg_int("swing_max_new_per_day", 2)
+            max_new = cfg_int("swing_max_new_per_day", 2)
+            swaps_today = self._count_swaps_today() if cfg_bool("swing_swap_enabled", False) else 0
+            room = (not slot_full) and n_today < (max_new + swaps_today)
             swap, swap_why = (False, "") if room else self._replacement_case(rk)
             if not room and not swap:
                 # Cannot buy it and it does not beat what is held. Silence here
@@ -4318,9 +4326,14 @@ class IntradayEngine:
         from analysis import market_exposure as mx
         exp = self._swing_exposure()
         max_new = mx.daily_cap(cfg_int("swing_max_new_per_day", 2), exp)
-        if n_today >= max_new:
+        # Parity with paper_entry.py: a swap (sell weak, buy strong) does not
+        # consume a new-entry slot, so executed swaps today raise the effective
+        # allowance. Swaps remain separately capped by swing_max_swaps_per_day.
+        swaps_today = self._count_swaps_today() if cfg_bool("swing_swap_enabled", False) else 0
+        max_new_effective = max_new + swaps_today
+        if n_today >= max_new_effective:
             if exp.state != "NORMAL":
-                logger.info(f"  {sym}: swing exposure {exp.state} — {n_today}/{max_new} "
+                logger.info(f"  {sym}: swing exposure {exp.state} — {n_today}/{max_new_effective} "
                             f"entries used today")
             return
 
@@ -5687,7 +5700,8 @@ class IntradayEngine:
                     n_today, _m, _a = self._today_totals_cached("SWING")
                 except Exception:
                     n_today = 0
-                room = (not slot_full) and n_today < cfg_int("swing_max_new_per_day", 2)
+                max_new = cfg_int("swing_max_new_per_day", 2)
+                room = (not slot_full) and n_today < (max_new + swaps_today)
 
                 if slot_full and not room and swap_slots_available > 0:
                     if self._swap_guardrails_ok(c, d):
@@ -6189,7 +6203,8 @@ class IntradayEngine:
             return _blocked("BLOCKED_LIVE_NOT_IMPLEMENTED")
         try:
             from execution import paper_broker
-            allowed, why, _left = paper_broker.capacity("INTRADAY", self.sb)
+            order_value = qty * float(getattr(st, "entry", 0) or 0)
+            allowed, why, _left = paper_broker.capacity("INTRADAY", self.sb, order_value=order_value)
             if not allowed:
                 logger.info(f"  📄 paper skip {st.symbol} — {why}")
                 return _blocked("BLOCKED_PAPER_CAPACITY")

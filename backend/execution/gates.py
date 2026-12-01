@@ -71,7 +71,10 @@ def swing_research_mode() -> bool:
     recorded but do not block entries. False whenever swing is LIVE, whatever
     swing_paper_research_mode says.
     """
-    return cfg_bool("swing_paper_research_mode", False) and is_paper("SWING")
+    # Parity: the research relaxation must not be paper-only. When the operator
+    # enables it, both paper and live books apply the same relaxed admission so
+    # promoting paper to live does not silently change behaviour.
+    return cfg_bool("swing_paper_research_mode", False)
 
 
 def autonomy_phase() -> float:

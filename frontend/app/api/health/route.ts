@@ -387,7 +387,7 @@ export async function GET() {
           String(C['swing_trading_mode'] ?? 'PAPER').toUpperCase() === 'PAPER' &&
           String(C['intraday_trading_mode'] ?? 'PAPER').toUpperCase() === 'PAPER';
         const severity: Sev = bothPaper
-          ? 'INFO'
+          ? (s.severity === 'UNKNOWN' ? 'INFO' : s.severity)
           : stale
             ? 'WARN'
             : s.severity === 'UNKNOWN' ? 'INFO' : s.severity;

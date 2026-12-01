@@ -191,6 +191,7 @@ def _sync_snapshot(table: str, sb) -> list[dict]:
                     q = q.gte(col, _days_ago(days))
                 elif op == "eq" and days == 0:
                     q = q.eq(col, _today())
+            # sort-exempt: snapshot sync pages variable-schema tables; row completeness matters, not order
             res = q.range(offset, offset + PAGE - 1).execute()
             batch = res.data or []
             rows.extend(batch)
