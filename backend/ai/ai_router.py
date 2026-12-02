@@ -7,7 +7,7 @@ import sys, time, re, threading
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
-from config import cfg, cfg_bool, AI_KEYS, AZURE_ENDPOINT, AZURE_DEPLOYMENT
+from config import cfg, cfg_bool, cfg_int, AI_KEYS, AZURE_ENDPOINT, AZURE_DEPLOYMENT
 from ai.providers.base_provider import ConvictionResult, UNKNOWN_RESULT
 
 # ── OpenRouter per-process circuit breaker ─────────────────────────────
@@ -29,7 +29,7 @@ _OR_STATE: dict = {"dead_until": {}, "last_good": None}
 _PROVIDER_CIRCUIT: dict = {"dead_until": {}}
 
 _AUTH_ERROR_SEC = 24 * 3600  # mark dead for the rest of the session
-LLM_CALL_TIMEOUT_SEC = 30    # hard per-call deadline on LLM provider I/O
+LLM_CALL_TIMEOUT_SEC = cfg_int("ai_llm_timeout_sec", 180)  # hard per-call deadline on LLM provider I/O (default 3 min — free OpenRouter can take 2–3 min)
 
 
 def _openrouter_models() -> list[str]:
@@ -186,6 +186,9 @@ def _call_with_timeout(fn, args, timeout_sec: int):
     Mirrors the pattern used by swing's script_profiler and
     consistency_checker. The daemon thread keeps running after timeout,
     but the caller stops waiting.
+
+    Logs a heartbeat every 30s while waiting so the operator can see
+    the LLM call is still in progress (free OpenRouter can take 2–3 min).
     """
     result: dict = {}
 
@@ -197,7 +200,14 @@ def _call_with_timeout(fn, args, timeout_sec: int):
 
     t = threading.Thread(target=_wrapper, daemon=True)
     t.start()
-    t.join(timeout=timeout_sec)
+    waited = 0
+    step = 30  # heartbeat every 30s
+    while waited < timeout_sec:
+        t.join(timeout=step)
+        if not t.is_alive():
+            break
+        waited += step
+        logger.info(f"  LLM call still running… ({waited}s elapsed, {timeout_sec}s timeout)")
     if t.is_alive():
         raise TimeoutError(f"LLM call exceeded {timeout_sec}s")
     if "error" in result:
