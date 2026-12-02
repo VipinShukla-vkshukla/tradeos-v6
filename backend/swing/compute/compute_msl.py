@@ -375,7 +375,13 @@ def load_data(sb, today: str, mode: str) -> dict:
             logger.warning(f"  {source_table}: falling back to {fb}")
 
     # BUG #2 FIX: Single msl_map assignment — no duplicate overwrite
-    msl_map = {r["symbol"]: r for r in (msl_rows or [])}
+    # Defensive: skip rows missing 'symbol' (can happen when run standalone
+    # without screen_stocks having populated master_shortlist for today).
+    valid_msl_rows = [r for r in (msl_rows or []) if r.get("symbol")]
+    skipped = len(msl_rows or []) - len(valid_msl_rows)
+    if skipped:
+        logger.warning(f"  {source_table}: skipped {skipped} row(s) missing 'symbol'")
+    msl_map = {r["symbol"]: r for r in valid_msl_rows}
     logger.info(f"  Source table: {source_table} ({len(msl_map)} symbols)")
 
     # REMOVED — 07-Aug-2026. This block merged screener metadata into msl_map
@@ -416,7 +422,11 @@ def load_data(sb, today: str, mode: str) -> dict:
                   .execute().data
             )
             logger.warning(f"  stock_data_daily: falling back to {fb_s}")
-    stock_map = {r["symbol"]: r for r in (stock_rows or [])}
+    valid_stock_rows = [r for r in (stock_rows or []) if r.get("symbol")]
+    skipped = len(stock_rows or []) - len(valid_stock_rows)
+    if skipped:
+        logger.warning(f"  stock_data_daily: skipped {skipped} row(s) missing 'symbol'")
+    stock_map = {r["symbol"]: r for r in valid_stock_rows}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # FIELD OWNERSHIP MAP — which script is responsible for writing each field
