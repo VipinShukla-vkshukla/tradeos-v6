@@ -266,6 +266,15 @@ export type RegimeState =
   | 'RECOVERING'
   | 'RISK OFF';
 
+// A DIFFERENT vocabulary from RegimeState — intraday/market_context.py's four
+// index states, underscore-separated. Kept separate so a swing label can never
+// be accidentally rendered in the intraday badge (and vice versa).
+export type IntradayRegimeState =
+  | 'RISK_ON'
+  | 'NEUTRAL'
+  | 'CAUTION'
+  | 'RISK_OFF';
+
 export interface MarketRegime {
   date: string;                      // PK (no numeric id)
   regime: RegimeState;               // computed_regime preferred; fallback to regime

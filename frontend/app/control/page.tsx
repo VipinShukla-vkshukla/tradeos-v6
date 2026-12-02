@@ -32,6 +32,7 @@ import {
 import { OperatorPanel } from '@/components/core/OperatorPanel';
 import { Header } from '@/components/core/Header';
 import { Sidebar } from '@/components/core/Sidebar';
+import { useIntradayRegime } from '@/hooks/useIntradayRegime';
 import type { RegimeState } from '@/types/database';
 import { isSupabaseConfigured, queries } from '@/lib/supabase';
 
@@ -57,6 +58,7 @@ export default function ControlRoom() {
   const [toast, setToast] = useState<string | null>(null);
   const [regime, setRegime] = useState<RegimeState>('NEUTRAL');
   const [aiStatus, setAiStatus] = useState<'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE' | 'DISABLED'>('AVAILABLE');
+  const { intradayRegime, intradayLive } = useIntradayRegime();
 
   // ── Advanced tuning (collapsed) ──────────────────────────────────────
   const ADVANCED_KEYS = [
@@ -220,7 +222,12 @@ export default function ControlRoom() {
 
   return (
     <div className="h-screen bg-dashboard flex flex-col overflow-hidden">
-      <Header marketRegime={regime} aiProviderStatus={aiStatus} />
+      <Header
+        marketRegime={regime}
+        intradayRegime={intradayRegime}
+        intradayLive={intradayLive}
+        aiProviderStatus={aiStatus}
+      />
       <div className="flex flex-1 min-h-0">
         <Sidebar />
         <main className="flex-1 min-w-0 overflow-auto p-4">

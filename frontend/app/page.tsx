@@ -7,6 +7,7 @@ import { DailyBookSummary } from '@/components/core/DailyBookSummary';
 import { useLayoutStore } from '@/store/layoutStore';
 import { isSupabaseConfigured, getSupabaseWarning, queries } from '@/lib/supabase';
 import { KeyboardShortcutsProvider } from '@/hooks/useKeyboardShortcuts';
+import { useIntradayRegime } from '@/hooks/useIntradayRegime';
 import type { RegimeState } from '@/types/database';
 
 import { OverviewTab } from '@/components/tabs/OverviewTab';
@@ -31,23 +32,10 @@ export default function Dashboard() {
   const [aiStatus, setAiStatus] = useState<'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE' | 'DISABLED'>('AVAILABLE');
   const activeTabId = useLayoutStore((s) => s.activeTabId);
 
-  // Drives the live dot next to Intraday in the sidebar — read here so the
-  // indicator is truthful even while looking at a different screen; knowing
-  // the monitor died is most useful when you are not looking at it.
-  const [intradayLive, setIntradayLive] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const check = async () => {
-      try {
-        const { data } = await queries.getIntradayHeartbeat();
-        const ts = data?.[0]?.ts;
-        if (!cancelled) setIntradayLive(!!ts && Date.now() - new Date(ts).getTime() < 20 * 60_000);
-      } catch { if (!cancelled) setIntradayLive(false); }
-    };
-    check();
-    const t = setInterval(check, 60_000);
-    return () => { cancelled = true; clearInterval(t); };
-  }, []);
+  // Drives both the sidebar's live dot and the header's INTRADAY badge. The
+  // heartbeat poll already ran here for the dot; the hook reuses that same
+  // 60s timer to also read the daemon's mirrored regime state.
+  const { intradayRegime, intradayLive } = useIntradayRegime();
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
@@ -87,7 +75,12 @@ export default function Dashboard() {
   return (
     <KeyboardShortcutsProvider>
       <div className="h-screen bg-dashboard flex flex-col overflow-hidden">
-        <Header marketRegime={regime} aiProviderStatus={aiStatus} />
+        <Header
+          marketRegime={regime}
+          intradayRegime={intradayRegime}
+          intradayLive={intradayLive}
+          aiProviderStatus={aiStatus}
+        />
 
         <div className="flex flex-1 min-h-0">
           <Sidebar intradayLive={intradayLive} />

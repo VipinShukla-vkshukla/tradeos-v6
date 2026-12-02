@@ -48,6 +48,25 @@ from intraday import direction as D
 from logs.intraday_formatter import log_refusal, record_refusal
 
 
+def _mirror_intraday_regime(sb, state: str) -> None:
+    """
+    Publish the intraday index state for the dashboard's second regime badge.
+
+    Observation-only: no trading code reads this key, and this function is
+    called ONLY on a state transition — a handful of writes per session, not
+    one per 15-second cycle. Uses an existing key/value table (no migration)
+    and fails silently so a visibility nicety can never break an entry cycle.
+    """
+    try:
+        sb.table("system_config").upsert({
+            "key": "intraday_market_regime",
+            "value": state,
+            "updated_at": datetime.now(IST).isoformat(),
+        }).execute()
+    except Exception:
+        pass
+
+
 def _intraday_may_join_swing_holding(other: dict | None, direction: str) -> bool:
     """
     True if an INTRADAY setup may proceed despite the name being held elsewhere.
@@ -5146,6 +5165,11 @@ class IntradayEngine:
         if self._last_state.get("_market") != mc.state:
             mkt.log_state(mc)
             self._last_state["_market"] = mc.state
+            # The header already shows swing's once-a-day regime from
+            # market_regime; intraday's state lived only in this process.
+            # Mirror it on the transition just logged above — see
+            # _mirror_intraday_regime() for the (deliberately tiny) cost.
+            _mirror_intraday_regime(self.sb, mc.state)
         # THE MARKET GATE IS NOW PER DIRECTION, NOT A SINGLE DOOR.
         #
         # `allow_longs` alone returned [] and skipped the whole scan — which in
