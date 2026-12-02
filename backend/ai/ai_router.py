@@ -188,9 +188,11 @@ def _call_with_timeout(fn, args, timeout_sec: int):
     but the caller stops waiting.
 
     Logs a heartbeat every 30s while waiting so the operator can see
-    the LLM call is still in progress (free OpenRouter can take 2–3 min).
+    which provider is being called and that the LLM call is still in
+    progress (free OpenRouter can take 2–10 min).
     """
     result: dict = {}
+    provider_name = args[0] if args and len(args) > 0 else "unknown"
 
     def _wrapper():
         try:
@@ -207,9 +209,12 @@ def _call_with_timeout(fn, args, timeout_sec: int):
         if not t.is_alive():
             break
         waited += step
-        logger.info(f"  LLM call still running… ({waited}s elapsed, {timeout_sec}s timeout)")
+        logger.info(
+            f"  LLM call to {provider_name} still waiting on API response… "
+            f"({waited}s elapsed, {timeout_sec}s timeout)"
+        )
     if t.is_alive():
-        raise TimeoutError(f"LLM call exceeded {timeout_sec}s")
+        raise TimeoutError(f"LLM call to {provider_name} exceeded {timeout_sec}s")
     if "error" in result:
         raise result["error"]
     return result.get("value")
@@ -335,6 +340,9 @@ def raw_completion(prompt: str, max_tokens: int = 1500,
         if not provider or not provider.is_available():
             continue
         try:
+            logger.info(
+                f"  Calling LLM provider {name} (timeout {LLM_CALL_TIMEOUT_SEC}s)…"
+            )
             return _call_with_timeout(
                 _raw_completion_for,
                 (name, provider, prompt, max_tokens, call_site, framework),
