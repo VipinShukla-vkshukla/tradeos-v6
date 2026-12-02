@@ -477,7 +477,12 @@ def get_system_config(refresh: bool = False) -> dict:
     return _sys_config
 
 def cfg(key: str, default: str = "") -> str:
-    return get_system_config().get(key, default)
+    v = get_system_config().get(key, default)
+    # dict.get(key, default) returns None when the row exists but value is NULL.
+    # Coerce NULL → default so callers never get None where they expect a string
+    # (e.g. cfg("ai_provider_fallback", "openrouter").split(",") used to crash
+    # with 'NoneType' object has no attribute 'split').
+    return v if v is not None else default
 
 def cfg_bool(key: str, default: bool = False) -> bool:
     v = cfg(key, str(default))
