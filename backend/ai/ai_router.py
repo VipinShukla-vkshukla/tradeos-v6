@@ -3,7 +3,7 @@ TradeOS v7 — AI Router
 Routes to configured provider with automatic fallback chain.
 Switch provider from frontend Settings — no code changes needed.
 """
-import sys, time, re
+import sys, time, re, threading
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
@@ -21,6 +21,15 @@ from ai.providers.base_provider import ConvictionResult, UNKNOWN_RESULT
 # suppression would be wrong to persist across runs. dead_until carries the
 # reset timestamp OpenRouter hands us, so mid-day restarts still honour it.
 _OR_STATE: dict = {"dead_until": {}, "last_good": None}
+
+
+# ── Per-process circuit breaker for auth-failed providers ──
+# 401/403 errors mean the key is invalid or revoked — retrying wastes
+# tens of seconds per call. Mark the provider dead for the session.
+_PROVIDER_CIRCUIT: dict = {"dead_until": {}}
+
+_AUTH_ERROR_SEC = 24 * 3600  # mark dead for the rest of the session
+LLM_CALL_TIMEOUT_SEC = 30    # hard per-call deadline on LLM provider I/O
 
 
 def _openrouter_models() -> list[str]:
@@ -171,6 +180,56 @@ def _provider_chain() -> list[str]:
     return chain
 
 
+def _call_with_timeout(fn, args, timeout_sec: int):
+    """Run fn(*args) in a daemon thread with a hard timeout.
+
+    Mirrors the pattern used by swing's script_profiler and
+    consistency_checker. The daemon thread keeps running after timeout,
+    but the caller stops waiting.
+    """
+    result: dict = {}
+
+    def _wrapper():
+        try:
+            result["value"] = fn(*args)
+        except Exception:  # noqa: BLE001 — captured and re-raised below
+            result["error"] = sys.exc_info()[1]
+
+    t = threading.Thread(target=_wrapper, daemon=True)
+    t.start()
+    t.join(timeout=timeout_sec)
+    if t.is_alive():
+        raise TimeoutError(f"LLM call exceeded {timeout_sec}s")
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
+def _is_auth_error(e: Exception) -> bool:
+    """True when the error is a hard auth failure (bad key, leaked, no credits)."""
+    msg = str(e).lower()
+    is_401_403 = ("401" in msg) or ("403" in msg)
+    auth_keywords = (
+        "api key", "authentication", "invalid", "leaked",
+        "credits", "permission-denied", "x-api-key",
+    )
+    return is_401_403 and any(kw in msg for kw in auth_keywords)
+
+
+def _is_circuit_broken(name: str) -> bool:
+    return _PROVIDER_CIRCUIT["dead_until"].get(name, 0.0) > time.time()
+
+
+def _trip_circuit(name: str, until: float | None = None) -> None:
+    _PROVIDER_CIRCUIT["dead_until"][name] = until or (
+        time.time() + _AUTH_ERROR_SEC
+    )
+    logger.warning(
+        f"  LLM provider {name} circuit tripped — skipping until "
+        f"{time.strftime('%H:%M', time.localtime(_PROVIDER_CIRCUIT['dead_until'][name]))}"
+    )
+
+
 def analyze(stock_data: dict, context: dict) -> ConvictionResult:
     """
     Route to configured provider with an ordered LLM fallback chain, then
@@ -260,14 +319,27 @@ def raw_completion(prompt: str, max_tokens: int = 1500,
     for name in _provider_chain():
         if name == "ml":
             continue
+        if _is_circuit_broken(name):
+            continue
         provider = _get_provider(name)
         if not provider or not provider.is_available():
             continue
         try:
-            return _raw_completion_for(name, provider, prompt, max_tokens,
-                                       call_site, framework)
+            return _call_with_timeout(
+                _raw_completion_for,
+                (name, provider, prompt, max_tokens, call_site, framework),
+                LLM_CALL_TIMEOUT_SEC,
+            )
+        except TimeoutError as e:
+            last_error = e
+            logger.warning(
+                f"raw_completion provider {name} timed out after "
+                f"{LLM_CALL_TIMEOUT_SEC}s — trying next: {e}"
+            )
         except Exception as e:
             last_error = e
+            if _is_auth_error(e):
+                _trip_circuit(name)
             logger.warning(f"raw_completion provider {name} failed — trying next: {e}")
 
     if last_error:
