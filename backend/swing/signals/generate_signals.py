@@ -686,7 +686,12 @@ def classify_entry_signal(msl_row: dict, open_map: dict,
 
     # ── GATE 3: Hard blocks ───────────────────────────────────────────────────
     if not ep or not cp or ep <= 0:
-        return False, None, "missing_price_data", {}
+        near_miss = {
+            "blocked_by": "missing_price_data",
+            "has_entry_zone_low": ep is not None and ep > 0,
+            "has_current_price": cp is not None,
+        }
+        return False, None, "missing_price_data", near_miss
 
     if risk_score >= T["risk_block"]:
         near_miss = {"blocked_by": "risk_score", "value": risk_score, "threshold": T["risk_block"]}
@@ -694,13 +699,15 @@ def classify_entry_signal(msl_row: dict, open_map: dict,
 
     value_cr_known = float(msl_row.get("value_cr") or 0) > 0
     if value_cr_known and (low_liquidity or liquidity_qual == "VERY_LOW"):
-        return False, None, "blocked_low_liquidity", {}
+        near_miss = {"blocked_by": "low_liquidity", "liquidity_quality": liquidity_qual, "low_liquidity": low_liquidity}
+        return False, None, "blocked_low_liquidity", near_miss
 
     if lifecycle == "EXIT":
         return False, None, "exit_lifecycle_no_entry", {}
 
     if entry_timing_type == "EXTENDED" and reentry_mode != "ELIGIBLE":
-        return False, None, "extended_timing_no_reentry", {}
+        near_miss = {"blocked_by": "extended_timing_no_reentry", "entry_timing_type": entry_timing_type, "reentry_mode": reentry_mode}
+        return False, None, "extended_timing_no_reentry", near_miss
 
     # ── GATE 4A: Below-zone ───────────────────────────────────────────────────
     threshold_val = threshold or buy_candidate_threshold()
