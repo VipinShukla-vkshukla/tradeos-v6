@@ -29,7 +29,7 @@ _OR_STATE: dict = {"dead_until": {}, "last_good": None}
 _PROVIDER_CIRCUIT: dict = {"dead_until": {}}
 
 _AUTH_ERROR_SEC = 24 * 3600  # mark dead for the rest of the session
-LLM_CALL_TIMEOUT_SEC = cfg_int("ai_llm_timeout_sec", 180)  # hard per-call deadline on LLM provider I/O (default 3 min — free OpenRouter can take 2–3 min)
+LLM_CALL_TIMEOUT_SEC = cfg_int("ai_llm_timeout_sec", 600)  # hard per-call deadline on LLM provider I/O (default 10 min — free OpenRouter can take 2–10 min)
 
 
 def _openrouter_models() -> list[str]:
