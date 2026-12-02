@@ -346,6 +346,10 @@ def _apply_filters(rows, filters):
             import re
             pat = str(val).replace("%", ".*").replace("_", ".")
             out = [r for r in out if r.get(col) is not None and re.search(pat, str(r.get(col)), re.I)]
+        elif op == "like":
+            import re
+            pat = str(val).replace("%", ".*").replace("_", ".")
+            out = [r for r in out if r.get(col) is not None and re.search(pat, str(r.get(col)))]
     return out
 
 
@@ -418,6 +422,10 @@ class _Builder:
         return self
     def ilike(self, col, val):
         self._filters.append(("ilike", col, val))
+        return self
+
+    def like(self, col, val):
+        self._filters.append(("like", col, val))
         return self
 
     def order(self, col, desc=False, **kwargs):
