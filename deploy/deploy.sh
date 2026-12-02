@@ -69,6 +69,15 @@ PYVER="$("$VENV/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2]
 say "syntax check (server Python $PYVER)"
 "$VENV/bin/python" -m compileall -q "$BACKEND"
 
+# ── 5b. Clear read-through cache DB on deploy ──────────────────────────────
+# The Layer-2 SQLite cache (backend/cache/tradeos_readcache.db) can hold stale
+# entries written by the previous spec (e.g. master_shortlist synced only for
+# today's date, then empty because pipeline hasn't run yet). The new spec
+# keeps 7 days and empty snapshots self-heal on next call, but a clean start
+# guarantees no corrupted cache entry poisons the freshly deployed code.
+say "clearing read-through cache DB"
+rm -f "$BACKEND/cache/tradeos_readcache.db" "$BACKEND/cache/tradeos_readcache.db-wal" "$BACKEND/cache/tradeos_readcache.db-shm"
+
 # ── 6. npm dependencies (only when they changed in this pull) ─────────────
 if git diff --name-only "$OLD_HEAD" HEAD -- frontend/package.json frontend/package-lock.json | grep -q .; then
   say "npm dependencies changed — installing"
