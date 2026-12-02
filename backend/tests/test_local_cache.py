@@ -177,3 +177,84 @@ def test_write_invalidates_cache():
         lc._real_sb = orig
         os.environ.pop("TRADEOS_LOCAL_CACHE", None)
         lc._invalidate_flag_cache()
+
+
+class _CountQuery:
+    """PostgREST-faithful fake: the count header exists only when requested."""
+
+    def __init__(self, rows):
+        self._rows = rows
+        self._count_requested = False
+
+    def select(self, *a, **k):
+        self._count_requested = k.get("count") == "exact"
+        return self
+
+    def eq(self, *a, **k):
+        return self
+
+    def gte(self, *a, **k):
+        return self
+
+    def limit(self, *a, **k):
+        return self
+
+    def range(self, *a, **k):
+        return self
+
+    def order(self, *a, **k):
+        return self
+
+    def execute(self):
+        class R:
+            data = list(self._rows)
+            count = len(self._rows) if self._count_requested else None
+        return R()
+
+
+class _CountFakeSB:
+    def __init__(self, rows_by_table):
+        self._rows_by_table = rows_by_table
+
+    def table(self, name):
+        return _CountQuery(self._rows_by_table.get(name, []))
+
+    def rpc(self, *a, **k):
+        return None
+
+
+def test_passthrough_preserves_count_exact():
+    """A non-allowlisted table must return the same count as the real client.
+
+    Regression: _replay_live() used to drop count="exact", so C01's
+    `.count or 0` turned 497 real rows into 0 and halted the pipeline.
+    """
+    os.environ["TRADEOS_LOCAL_CACHE"] = "1"
+    fake = _CountFakeSB({"chartink_raw_data": [{"id": i} for i in range(497)]})
+    orig = lc._real_sb
+    lc._real_sb = lambda: fake
+    lc._invalidate_flag_cache()
+    try:
+        # the fake itself is faithful: no header request -> no count
+        assert fake.table("chartink_raw_data").select("id").execute().count is None
+        assert fake.table("chartink_raw_data").select("id", count="exact").execute().count == 497
+
+        cached = lc.CachedClient(fake)
+        r = (cached.table("chartink_raw_data")
+                   .select("id", count="exact")
+                   .eq("date", "2026-12-02").execute())
+        assert r.count == 497, "count='exact' lost on the passthrough path"
+        assert len(r.data) == 497
+
+        # allowlisted tables keep their locally-computed count (unaffected)
+        fake2 = _CountFakeSB({"master_shortlist": [{"id": 1}, {"id": 2}]})
+        lc._real_sb = lambda: fake2
+        c = lc._conn_get()
+        c.execute("DELETE FROM cache_blob WHERE table_name='master_shortlist'")
+        c.commit()
+        rc = lc.CachedClient(fake2).table("master_shortlist").select("id", count="exact").execute()
+        assert rc.count == 2
+    finally:
+        lc._real_sb = orig
+        os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+        lc._invalidate_flag_cache()

@@ -502,7 +502,12 @@ class _Builder:
 
 def _replay_live(builder: _Builder):
     real = _real_sb()
-    q = real.table(builder._table).select(builder._columns)
+    # count="exact" is a PostgREST header request, not a column projection.
+    # Dropping it makes .count come back None (→ 0 at every `or 0` call site).
+    # Non-allowlisted tables (chartink_raw_data, data_anomalies, open_positions,
+    # ...) always take this passthrough path, so the option must be replayed too.
+    select_opts = {"count": "exact"} if builder._count else {}
+    q = real.table(builder._table).select(builder._columns, **select_opts)
     for op, col, val in builder._filters:
         if op == "not_is":
             q = q.not_.is_(col, val)
