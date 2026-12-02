@@ -103,6 +103,7 @@ if /i "%~1"=="regression" goto REGRESSION
 if /i "%~1"=="benchmark" goto BENCHMARK
 if /i "%~1"=="token-check" goto TOKENCHECK
 if /i "%~1"=="proposals-backtest" goto PROPOSALSBACKTEST
+if /i "%~1"=="openrouter-usage" goto OPENROUTERUSAGE
 if /i "%~1"=="backup"   goto BACKUP
 if /i "%~1"=="rollback" goto ROLLBACK
 if /i "%~1"=="alloc"    goto ALLOC
@@ -183,6 +184,9 @@ echo     X   Stop                   hand the book to this laptop
 echo     G   Save log               pull today's Oracle log into backend\logs
 echo     C   Clear old logs         delete daemon logs before a date (YYYY-MM-DD)
 echo.
+echo   AI / COST
+echo     O   OpenRouter usage       free-model quota, paid spend, key cap
+echo.
 echo   KITE LOGIN (server mode)
 echo     J   kite-login local       daily Zerodha login on THIS laptop (default)
 echo     H   kite-login server      daily Zerodha login on the Oracle server dashboard
@@ -232,6 +236,7 @@ if /i "%PICK%"=="G" set "VCNACT=savelog"
 if /i "%PICK%"=="C" set "VCNACT=clearlogs"
 if /i "%PICK%"=="W" set "VCNACT=deployc"
 if /i "%PICK%"=="Y" set "VCNACT=pushmodel"
+if /i "%PICK%"=="O" goto OPENROUTERUSAGE
 REM The four server options SET an action rather than jumping, so they all enter
 REM through :VCN — the only place the ssh key and host are resolved. Without this
 REM line they set the variable and fall through to "not one of the choices",
@@ -538,6 +543,10 @@ goto END
 
 :HEALTH
 python -m tools.health
+goto END
+
+:OPENROUTERUSAGE
+python -m tools.openrouter_usage
 goto END
 
 :TOKENCHECK

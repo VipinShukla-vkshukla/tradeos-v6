@@ -49,9 +49,11 @@ async function callAI(prompt: string, cfg: Record<string, string>): Promise<stri
 
   if (provider === 'openrouter') {
     const OPENROUTER_MODELS = [
-      'deepseek/deepseek-chat',
-      'deepseek/deepseek-coder',
-      'meta-llama/llama-3.1-8b-instruct:free',
+      'baidu/ernie-5.5-flash-preview:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'recursive/flint-v1.0:free',
+      'openrouter/free',
     ];
     const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) throw new Error('OPENROUTER_API_KEY not set');

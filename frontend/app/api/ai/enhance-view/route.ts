@@ -256,9 +256,11 @@ async function callAI(prompt: string, cfg: Record<string, string>): Promise<stri
 
   // ── OpenRouter (auto-switches across models) ──────────────────────────
   const OPENROUTER_MODELS = [
-    'deepseek/deepseek-chat',
-    'deepseek/deepseek-coder',
-    'meta-llama/llama-3.1-8b-instruct:free',
+    'baidu/ernie-5.5-flash-preview:free',
+    'nvidia/nemotron-3.5-super-vl:free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'recursive/flint-v1.0:free',
+    'openrouter/free',
   ];
 
   async function callOpenRouter(apiKey: string, system: string, user: string, model: string): Promise<string> {
