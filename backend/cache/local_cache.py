@@ -198,12 +198,30 @@ def _sync_snapshot(table: str, sb) -> list[dict]:
             if len(batch) < PAGE:
                 break
             offset += PAGE
-        # retry soon if empty
+        # retry soon if empty — but do NOT clobber valid cached data with an
+        # empty result for a date that simply has nothing yet (e.g.
+        # master_shortlist not written for today). Return the existing cached
+        # snapshot so callers still see the previous data, and schedule a
+        # retry so today's data is picked up once it lands.
         if not rows:
-            _store(table, rows, None)
+            cached_rows, _, _, _ = _load(table)
+            if cached_rows:
+                try:
+                    c = _conn_get()
+                    c.execute(
+                        "UPDATE cache_blob SET synced_at=? WHERE table_name=?",
+                        (time.time() - SNAPSHOT_TTL_SEC + SNAPSHOT_RETRY_SEC, table),
+                    )
+                    c.commit()
+                except Exception:
+                    pass
+                return cached_rows
             try:
                 c = _conn_get()
-                c.execute("UPDATE cache_blob SET synced_at=? WHERE table_name=?", (time.time() - SNAPSHOT_TTL_SEC + SNAPSHOT_RETRY_SEC, table))
+                c.execute(
+                    "UPDATE cache_blob SET synced_at=? WHERE table_name=?",
+                    (time.time() - SNAPSHOT_TTL_SEC + SNAPSHOT_RETRY_SEC, table),
+                )
                 c.commit()
             except Exception:
                 pass
