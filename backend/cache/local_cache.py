@@ -54,7 +54,7 @@ WATERMARK_COL: dict[str, str] = {
 SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
     "stock_data_daily": ("date", "gte", 14),
     "sector_strength": ("date", "gte", 7),
-    "master_shortlist": ("date", "eq", 0),
+    "master_shortlist": ("date", "gte", 7),
     "swing_same_day_candidates": ("date", "eq", 0),
 }
 
@@ -295,7 +295,11 @@ def _needs_sync(table: str, rows: list, synced_at: float, session_date: Optional
         return True
     if kind == "snapshot":
         if not rows:
-            return (time.time() - synced_at) > SNAPSHOT_RETRY_SEC
+            # Empty snapshot cache (e.g. corrupted by a prior empty sync, or a
+            # date that hasn't landed yet) must always force an immediate
+            # re-sync from Supabase — otherwise a stale empty entry poisons
+            # every call until the retry window elapses.
+            return True
         return False
     # append
     return (time.time() - synced_at) > APPEND_TTL_SEC
