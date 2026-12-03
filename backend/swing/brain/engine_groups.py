@@ -14,7 +14,8 @@ Groups:
 from __future__ import annotations
 
 import sys
-from datetime import date, datetime
+import math
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass, asdict
@@ -275,6 +276,7 @@ def optimize_group_params(group: str, regime: str = None) -> dict:
 def get_intra_group_correlation(group: str, days: int = 60) -> dict:
     """Calculate correlation matrix for engines in a group."""
     from config import get_supabase
+    from swing.signals.engine_registry import INTRADAY_ENGINES
     sb = get_supabase()
     engines = ENGINE_GROUPS.get(group, {}).get("engines", [])
     end_date = date.today()
@@ -285,13 +287,26 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
     for engine in engines:
         if not is_engine_runnable(engine):
             continue
-        rows = sb.table("signal_log").select("date,outcome_return_pct").eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
-        daily = defaultdict(list)
-        for r in rows:
-            if r.get("outcome_return_pct") is not None:
-                daily[r["date"]].append(float(r["outcome_return_pct"]))
+        
+        # Use correct table based on framework
+        if engine in INTRADAY_ENGINES:
+            # Intraday: use intraday_setups
+            rows = sb.table("intraday_setups").select("trade_date,outcome_pct").eq("strategy", engine).gte("trade_date", str(start_date)).lte("trade_date", str(end_date)).execute().data
+            daily = defaultdict(list)
+            for r in rows:
+                if r.get("outcome_pct") is not None:
+                    daily[r["trade_date"]].append(float(r["outcome_pct"]))
+        else:
+            # Swing: use signal_output_daily
+            rows = sb.table("signal_output_daily").select("date,outcome_return_pct").eq("strategy_source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+            daily = defaultdict(list)
+            for r in rows:
+                if r.get("outcome_return_pct") is not None:
+                    daily[r["date"]].append(float(r["outcome_return_pct"]))
+        
         # Average daily return
-        engine_returns[engine] = {d: sum(vals)/len(vals) for d, vals in daily.items()}
+        if daily:
+            engine_returns[engine] = {d: sum(vals)/len(vals) for d, vals in daily.items()}
     
     # Build correlation matrix
     engines_valid = list(engine_returns.keys())

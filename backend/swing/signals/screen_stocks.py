@@ -1346,9 +1346,9 @@ def aggregate_and_rank(
         # what gets recommended with real money, so it is a decision the operator
         # applies rather than one that arrives with a deploy. False reproduces
         # the prior per-engine count exactly.
-        from swing.signals.engine_registry import engine_family
+        from swing.signals.engine_registry import get_engine_group
         if cfg_bool("screener_convergence_per_family", False):
-            n_units = len({engine_family(e) for e in data["engines"]})
+            n_units = len({get_engine_group(e) for e in data["engines"]})
         else:
             n_units = n_engines
         convergence = (n_units - 1) * CONVERGENCE_BONUS * quality_multiplier
@@ -2039,10 +2039,8 @@ def main():
     #             composite_score so it cannot influence a live decision.
     # This is what makes adding a new engine safe: run it in SHADOW for a few
     # weeks, read v_engine_performance, promote only if the hit rate earns it.
-    from swing.signals.engine_registry import load_registry, LIFECYCLE_ACTIVE, LIFECYCLE_RETIRED
-    registry = load_registry(refresh=True)
-    lifecycles = {e: registry.get(e, {}).get("lifecycle", LIFECYCLE_ACTIVE)
-                  for e in engine_results}
+    from swing.signals.engine_registry import get_engine_lifecycle, LIFECYCLE_ACTIVE, LIFECYCLE_RETIRED
+    lifecycles = {e: get_engine_lifecycle(e) for e in engine_results}
 
     retired = [e for e, lc in lifecycles.items() if lc == LIFECYCLE_RETIRED]
     shadow  = [e for e, lc in lifecycles.items() if lc == "SHADOW"]

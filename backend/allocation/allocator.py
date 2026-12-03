@@ -27,18 +27,30 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
+import statistics
+from collections import defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from loguru import logger
-from config import IST, cfg_bool, cfg_float, cfg_int, get_supabase
+from config import IST, cfg_bool, cfg_float, cfg_int, get_supabase, today_ist
 
 from allocation import hurdle as H
 from allocation import policies as P
 from allocation import scoring as S
+from allocation.scoring import Prior
 from allocation.proposal import Proposal
+from allocation.policies import (
+    get_dynamic_slots, get_engine_group_slots, cross_book_optimize,
+    get_cross_book_capital_allocation, _build_correlation_cache,
+    _engine_correlation_penalty
+)
+from ml.edge_predictor import (
+    predict_edge_for_engine, train_edge_models, get_predictor,
+    EdgePredictor, MIN_SAMPLES_PER_ENGINE,
+)
 
 TAKE, DEFER, DECLINE = P.TAKE, P.DEFER, P.DECLINE
 
@@ -97,6 +109,14 @@ class Allocator:
         # this cycle's collapse decision arrived. Applied on the same 300s
         # timer flush() already uses — never inside the 15s cycle.
         self._pending_updates: dict[int, dict] = {}
+        
+        # Correlation cache for cross-engine correlation penalties
+        self._corr_cache: dict[str, dict[str, float]] = {}
+        self._corr_cache_regime: str | None = None
+        
+        # ── ENHANCEMENT 4: ML EDGE PREDICTION ─────────────────────────────
+        self._ml_predictor: EdgePredictor | None = None
+        self._ml_models_refreshed: bool = False
 
     # ── priors, refreshed on the slow timer rather than per cycle ──────────
     def refresh_priors(self) -> None:
@@ -116,6 +136,148 @@ class Allocator:
                                f"({e}) — using the book-pooled figure for every family")
         except Exception as e:
             logger.warning(f"  allocator: prior refresh failed ({e}) — keeping previous")
+
+    # ── DAILY PRIOR REFRESH FROM CLOSED POSITIONS ───────────────────────────
+    def refresh_priors_daily(self, trade_date: str | None = None) -> dict:
+        """
+        Refresh priors with yesterday's closed positions.
+        Called daily (e.g., from daily pipeline) to incorporate latest outcomes.
+        
+        Args:
+            trade_date: Date to process (YYYY-MM-DD). Defaults to yesterday.
+            
+        Returns:
+            Dict with update stats: engines updated, trades processed, etc.
+        """
+        if trade_date is None:
+            from config import today_ist
+            from datetime import timedelta
+            trade_date = str(today_ist() - timedelta(days=1))
+        
+        logger.info(f"  allocator: daily prior refresh for {trade_date}")
+        
+        # Ensure priors are initialized
+        if self._priors is None:
+            self.refresh_priors()
+        
+        # Fetch closed positions from yesterday
+        try:
+            closed = self.sb.table("closed_positions").select(
+                "symbol,framework,source,r_multiple,hold_days,"
+                "entry_price,actual_qty,realized_pnl,"
+                "entry_date,exit_date,direction"
+            ).eq("exit_date", trade_date).execute().data or []
+        except Exception as e:
+            logger.warning(f"  daily prior refresh: failed to fetch closed positions ({e})")
+            return {"updated": 0, "error": str(e)}
+        
+        if not closed:
+            logger.info(f"  no closed positions for {trade_date}")
+            return {"updated": 0, "trades": 0, "message": "no closed positions"}
+        
+        # Group by framework/engine
+        from collections import defaultdict
+        engine_outcomes = defaultdict(list)
+        
+        for row in closed:
+            framework = (row.get("framework") or "SWING").upper()
+            source = row.get("source") or row.get("strategy")
+            if not source:
+                continue
+            
+            # Use r_multiple directly from closed_positions
+            r_multiple = row.get("r_multiple")
+            if r_multiple is None:
+                continue
+            
+            key = f"{framework}/{source}"
+            engine_outcomes[key].append(float(r_multiple))
+        
+        # Update in-memory priors
+        updated_engines = 0
+        total_trades = 0
+        
+        for engine_key, outcomes in engine_outcomes.items():
+            if len(outcomes) < 3:  # Need minimum sample
+                continue
+            
+            # Get existing prior
+            existing = self._priors.get(engine_key) if self._priors else None
+            
+            # Calculate new stats
+            import statistics
+            sorted_outcomes = sorted(outcomes)
+            n = len(outcomes)
+            mean_r = statistics.fmean(outcomes)
+            median_r = statistics.median(outcomes)
+            stderr = statistics.stdev(outcomes) / (n ** 0.5) if n > 1 else float("nan")
+            p10 = sorted_outcomes[int(0.10 * (n - 1))]
+            p90 = sorted_outcomes[int(0.90 * (n - 1))]
+            
+            # Merge with existing prior (weighted by sample size)
+            if existing and existing.usable:
+                # Weighted average: old_weight * old_mean + new_weight * new_mean
+                old_n = existing.n
+                new_n = n
+                total_n = old_n + new_n
+                combined_mean = (existing.mean_r * old_n + mean_r * new_n) / total_n
+                
+                # Recalculate stderr for combined
+                # Approximate: pool variances
+                old_var = (existing.stderr ** 2) * old_n if existing.stderr != float("nan") else 0
+                new_var = statistics.variance(outcomes) if n > 1 else 0
+                combined_var = (old_var + new_var) / total_n if total_n > 1 else 0
+                combined_stderr = (combined_var / total_n) ** 0.5 if total_n > 1 else float("nan")
+                
+                # Update prior in place
+                existing.mean_r = combined_mean
+                existing.median_r = statistics.median(
+                    [existing.median_r] * old_n + [median_r] * new_n
+                ) if n > 0 else existing.median_r
+                existing.stderr = combined_stderr
+                existing.n = total_n
+                existing.p10 = min(existing.p10, p10)
+                existing.p90 = max(existing.p90, p90)
+                existing.hit_rate = (
+                    (existing.hit_rate * old_n + sum(1 for v in outcomes if v > 0)) / total_n
+                    if existing.hit_rate is not None else sum(1 for v in outcomes if v > 0) / total_n
+                )
+                existing.note = f"updated {trade_date} (+{n} trades)"
+                
+                updated_engines += 1
+                total_trades += n
+                
+                logger.info(f"  updated prior for {engine_key}: n={total_n}, "
+                           f"mean_r={combined_mean:+.3f}, hit_rate={existing.hit_rate:.1%}")
+            else:
+                # Create new prior
+                from allocation.scoring import Prior
+                self._priors[engine_key] = Prior(
+                    key=engine_key,
+                    n=n,
+                    mean_r=mean_r,
+                    median_r=median_r,
+                    stderr=statistics.stdev(outcomes) / (n ** 0.5) if n > 1 else float("nan"),
+                    p10=sorted_outcomes[int(0.10 * (n - 1))],
+                    p90=sorted_outcomes[int(0.90 * (n - 1))],
+                    trigger_rate=None,
+                    below_floor=False,
+                    note=f"created {trade_date} ({n} trades)",
+                    hit_rate=sum(1 for v in outcomes if v > 0) / n,
+                )
+                updated_engines += 1
+                total_trades += n
+                logger.info(f"  created prior for {engine_key}: n={n}, "
+                           f"mean_r={mean_r:+.3f}")
+        
+        logger.success(f"Daily prior refresh complete: {updated_engines} engines, "
+                      f"{total_trades} trades processed for {trade_date}")
+        
+        return {
+            "updated": updated_engines,
+            "trades": total_trades,
+            "date": trade_date,
+        }
 
     def refresh_priority_criteria(self) -> None:
         """
@@ -186,6 +348,67 @@ class Allocator:
         except Exception as e:
             logger.warning(f"  allocator: hurdle population refresh failed "
                            f"({e}) — keeping previous")
+
+    def refresh_correlation_cache(self, regime: str = "NEUTRAL") -> None:
+        """
+        Refresh cross-engine correlation cache on the slow timer.
+        Called periodically (e.g., every 5 minutes) to update correlation penalties.
+        """
+        if self._corr_cache_regime == regime and self._corr_cache:
+            return  # Already cached for this regime
+        
+        try:
+            self._corr_cache = _build_correlation_cache(regime)
+            self._corr_cache_regime = regime
+            logger.debug(f"  allocator: correlation cache refreshed for regime {regime}")
+        except Exception as e:
+            logger.warning(f"  allocator: correlation cache refresh failed ({e}) — keeping previous")
+
+    def refresh_ml_models(self, force: bool = False) -> None:
+        """
+        Refresh ML edge prediction models on the slow timer.
+        Trains models for engines with sufficient labeled data.
+        Fail-open: if training fails, existing empirical priors are used unchanged.
+        """
+        if self._ml_models_refreshed and not force:
+            return
+        
+        try:
+            result = train_edge_models(lookback_days=90)
+            self._ml_models_refreshed = True
+            ok = result.get("ok", False)
+            engine_results = result.get("engines", {})
+            for eng, r in engine_results.items():
+                status = "trained" if r.get("ok") else f"skipped ({r.get('samples', 0)} samples)"
+                logger.debug(f"  allocator: ML model {eng}: {status}")
+            if not ok:
+                logger.warning("  allocator: ML edge models not fully trained — empirical priors only")
+        except Exception as e:
+            logger.warning(f"  allocator: ML model refresh failed ({e}) — empirical priors only")
+
+    def _ml_edge_for(self, engine: str, features: dict) -> tuple[float, float]:
+        """
+        Get ML-predicted edge for an engine given proposal features.
+        
+        Returns (ml_edge, weight) where weight is the ML confidence [0,1].
+        If ML is not usable, returns (0.0, 0.0) so the empirical prior is used unchanged.
+        """
+        if not cfg_bool("alloc_ml_edge_enabled", True):
+            return 0.0, 0.0
+        
+        # Lazy-init predictor
+        if self._ml_predictor is None:
+            self._ml_predictor = get_predictor(self.sb)
+        
+        # Ensure models are trained
+        if not self._ml_models_refreshed:
+            self.refresh_ml_models()
+        
+        result = self._ml_predictor.predict_edge(engine, features)
+        if not result["usable"]:
+            return 0.0, 0.0
+        
+        return result["predicted_r"], result["confidence"]
 
     def score_hypothetical(self, symbol: str, entry: float, stop: float, target: float,
                            qty: int, product: str, source: str,
@@ -451,6 +674,35 @@ class Allocator:
         swing_bucket = H.regime_bucket(swing_regime) if swing_regime else shared_bucket
         out: list[dict] = []
 
+        # ── ENHANCEMENT 3: DYNAMIC SLOT ALLOCATION ──────────────────────────
+        # If slots_by_framework not provided, calculate dynamic slots per framework
+        if not slots_by_framework:
+            slots_by_framework = {}
+            for fw in ("SWING", "INTRADAY"):
+                fw_regime = swing_regime if fw == "SWING" else regime
+                slots_by_framework[fw] = get_dynamic_slots(fw, fw_regime, slots_left)
+            logger.debug(f"  allocator: dynamic slots = {slots_by_framework}")
+
+        # Group-level slot distribution (optional, for finer control)
+        group_slots = {}
+        if cfg_bool("alloc_group_slots_enabled", False):
+            for fw in ("SWING", "INTRADAY"):
+                fw_regime = swing_regime if fw == "SWING" else regime
+                group_slots[fw] = get_engine_group_slots(fw, fw_regime, slots_by_framework.get(fw, slots_left))
+            logger.debug(f"  allocator: group slots = {group_slots}")
+
+        # Ensure correlation cache is fresh for current regime
+        if not self._corr_cache or self._corr_cache_regime != regime:
+            self.refresh_correlation_cache(regime)
+
+        # ── ENHANCEMENT 4: REFRESH ML MODELS ──────────────────────────────
+        # Train ML edge models on the slow timer before scoring proposals
+        self.refresh_ml_models()
+
+        # Separate swing and intraday verdicts for cross-book optimization
+        swing_verdicts = []
+        intraday_verdicts = []
+
         for fw in ("SWING", "INTRADAY"):
             book = [p for p in proposals if p.framework == fw]
             if not book:
@@ -505,6 +757,66 @@ class Allocator:
                 sc = S.score(p.entry, p.stop, p.target, p.quantity, p.product,
                              pri, p_days, direction=p.direction,
                              engine_family=p.source, market_state=regime)
+                
+                # ── ENHANCEMENT 2: CROSS-ENGINE CORRELATION PENALTY ─────────
+                # Apply correlation penalty to edge before policy
+                if cfg_bool("alloc_correlation_penalty_enabled", True) and sc.get("edge") is not None:
+                    engine = str((p.meta or {}).get("sub_engine") or p.source or "").upper()
+                    penalty = _engine_correlation_penalty(engine, [], self._corr_cache)
+                    if penalty < 1.0:
+                        sc["edge"] = sc["edge"] * penalty
+                        sc["correlation_penalty"] = penalty
+                        logger.debug(f"  allocator: correlation penalty for {engine}: {penalty:.2f}")
+                
+                # ── ENHANCEMENT 4: ML EDGE PREDICTION ─────────────────────
+                # Blend ML-predicted edge with empirical prior edge.
+                # blended = empirical * (1 - weight) + ml * weight
+                # Weight = ML confidence [0,1]. If ML unusable, empirical unchanged.
+                if sc.get("edge") is not None:
+                    engine_key = str((p.meta or {}).get("sub_engine") or p.source or "").upper()
+                    # Extract point-in-time features from proposal meta
+                    ml_features = {
+                        "rsi_daily": (p.meta or {}).get("rsi_daily"),
+                        "rsi_weekly": (p.meta or {}).get("rsi_weekly"),
+                        "adx": (p.meta or {}).get("adx"),
+                        "vol_ratio": (p.meta or {}).get("vol_ratio"),
+                        "delivery_pct": (p.meta or {}).get("delivery_pct"),
+                        "atr_pct": (p.meta or {}).get("atr_pct"),
+                        "ret_6m": (p.meta or {}).get("ret_6m"),
+                        "dist_sma50": (p.meta or {}).get("dist_sma50"),
+                        "rs_vs_nifty": (p.meta or {}).get("rs_vs_nifty"),
+                        "consol_range": (p.meta or {}).get("consol_range"),
+                        "breakout_setup": (p.meta or {}).get("breakout_setup"),
+                        "score_adjusted": (p.meta or {}).get("score_adjusted") or (p.meta or {}).get("score"),
+                        "days_in_list": (p.meta or {}).get("days_in_list"),
+                        "validity_score": (p.meta or {}).get("validity_score"),
+                        "expected_r_msl": (p.meta or {}).get("expected_r_msl"),
+                        "trend_maturity": (p.meta or {}).get("trend_maturity"),
+                        "velocity_state": (p.meta or {}).get("velocity_state"),
+                        "eap_action": (p.meta or {}).get("eap_action"),
+                        "regime": regime,
+                        "sector_rank": (p.meta or {}).get("sector_rank"),
+                        "india_vix": (p.meta or {}).get("india_vix"),
+                        "nifty_5d_chg_pct": (p.meta or {}).get("nifty_5d_chg_pct"),
+                        "above_200dma_pct": (p.meta or {}).get("above_200dma_pct"),
+                        "fii_net_20d": (p.meta or {}).get("fii_net_20d"),
+                    }
+                    ml_edge, ml_weight = self._ml_edge_for(engine_key, ml_features)
+                    if ml_weight > 0 and sc["edge"] is not None:
+                        empirical_edge = sc["edge"]
+                        blended = empirical_edge * (1 - ml_weight) + ml_edge * ml_weight
+                        sc["edge"] = round(blended, 5)
+                        sc["ml_edge"] = ml_edge
+                        sc["ml_weight"] = ml_weight
+                        sc["ml_usable"] = True
+                        logger.debug(
+                            f"  allocator: ML edge for {engine_key}: "
+                            f"empirical={empirical_edge:+.4f} ML={ml_edge:+.4f} "
+                            f"weight={ml_weight:.2f} blended={blended:+.4f}"
+                        )
+                    else:
+                        sc["ml_usable"] = False
+                
                 scored.append({"proposal": p, "symbol": p.symbol, **sc,
                                "hold_days_n": p_n})
 
@@ -544,8 +856,28 @@ class Allocator:
                     edge = v.get("edge")
                     v["pick_label"] = ("TOP_PICK" if edge is not None and edge >= label_bar
                                        else "EXPLORATION")
-            out += verdicts
+            
+            # Separate verdicts for cross-book optimization
+            if fw == "SWING":
+                swing_verdicts = verdicts
+            else:
+                intraday_verdicts = verdicts
 
+        # ── ENHANCEMENT 5: CROSS-BOOK OPTIMIZATION ──────────────────────────
+        if cfg_bool("alloc_cross_book_optimization", True) and (swing_verdicts or intraday_verdicts):
+            from config import TOTAL_CAPITAL
+            swing_cap = cfg_float("swing_capital", TOTAL_CAPITAL * 0.6)
+            intraday_cap = cfg_float("intraday_capital", TOTAL_CAPITAL * 0.4)
+            swing_verdicts, intraday_verdicts = cross_book_optimize(
+                swing_verdicts, intraday_verdicts,
+                swing_cap, intraday_cap,
+                open_positions or [],
+                field,
+                regime,
+                swing_regime or regime
+            )
+
+        out = swing_verdicts + intraday_verdicts
         out = self._basket_recheck(out, open_positions or [])
         self._age_deferrals(out)
         for v in out:

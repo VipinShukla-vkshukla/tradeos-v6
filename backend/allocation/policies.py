@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
 from config import cfg_bool, cfg_float, cfg_int
 from swing.signals.engine_registry import get_engine_sizing_rules, get_engine_regime_weight, ENGINE_GROUPS, ENGINE_TO_GROUP
+from swing.brain.engine_groups import get_intra_group_correlation, check_diversification, get_group_performance, get_all_group_performance
 
 TAKE, DEFER, DECLINE = "TAKE", "DEFER", "DECLINE"
 
@@ -446,3 +447,346 @@ def p_trigger(dist_to_zone_pct: float | None, minutes_left: int,
     if reach >= 3.0:
         return 0.02
     return round(max(0.02, min(0.9, 1.0 / (1.0 + reach * reach))), 3)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════
+# ENHANCEMENT 2: CROSS-ENGINE CORRELATION IN ALLOCATION
+# ═══════════════════════════════════════════════════════════════════════════════════
+
+def _engine_correlation_penalty(engine: str, already_taken: list[dict], 
+                                 corr_cache: dict[str, dict[str, float]]) -> float:
+    """
+    Calculate correlation penalty for an engine given already taken positions.
+    Returns a multiplier [0.0, 1.0] to apply to the engine's effective edge.
+    """
+    if not already_taken:
+        return 1.0
+    
+    max_corr = 0.0
+    for taken in already_taken:
+        taken_engine = _engine_of_scored(taken)
+        if not taken_engine or not engine:
+            continue
+        # Check correlation matrix
+        if engine in corr_cache and taken_engine in corr_cache[engine]:
+            corr = corr_cache[engine][taken_engine]
+            if corr is not None:
+                max_corr = max(max_corr, abs(corr))
+    
+    # Penalty increases with correlation
+    # At 0.0 correlation: 1.0 (no penalty)
+    # At 0.7 correlation: 0.65 (35% penalty)
+    # At 1.0 correlation: 0.3 (70% penalty)
+    threshold = cfg_float("alloc_corr_threshold", 0.7)
+    max_penalty = cfg_float("alloc_corr_max_penalty", 0.7)
+    
+    if max_corr <= threshold:
+        return 1.0
+    
+    # Linear penalty from threshold to 1.0
+    penalty = max_penalty * (max_corr - threshold) / (1.0 - threshold)
+    return max(0.3, 1.0 - penalty)
+
+
+def _build_correlation_cache(regime: str = "NEUTRAL") -> dict[str, dict[str, float]]:
+    """Build correlation cache for all engine groups."""
+    cache = {}
+    for group in ENGINE_GROUPS.keys():
+        try:
+            corr_data = get_intra_group_correlation(group, days=60)
+            matrix = corr_data.get("correlation_matrix", {})
+            for e1, row in matrix.items():
+                if e1 not in cache:
+                    cache[e1] = {}
+                for e2, corr in row.items():
+                    if corr is not None:
+                        cache[e1][e2] = corr
+        except Exception as e:
+            logger.warning(f"  correlation cache for {group} failed: {e}")
+    return cache
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════
+# ENHANCEMENT 3: DYNAMIC SLOT ALLOCATION
+# ═══════════════════════════════════════════════════════════════════════════════════
+
+def get_dynamic_slots(framework: str, regime: str, base_slots: int) -> int:
+    """
+    Calculate dynamic slot allocation based on regime and framework.
+    
+    Per-framework regime-aware slot adjustments:
+    - INTRADAY: More slots in RISK_ON/TRENDING, fewer in RISK_OFF
+    - SWING: More slots in TRENDING/RISK_ON, fewer in RISK_OFF/RECOVERING
+    
+    Also considers group-level performance and correlation.
+    """
+    from config import cfg_float, cfg_int
+    
+    if framework == "INTRADAY":
+        # Intraday regime weights for slot allocation
+        regime_multipliers = {
+            "RISK_ON": 1.0,      # Base
+            "NEUTRAL": 0.8,      # Reduce
+            "CAUTION": 0.6,      # Reduce further
+            "RISK_OFF": 0.4,     # Minimal
+        }
+    else:
+        # Swing regime weights for slot allocation
+        regime_multipliers = {
+            "TRENDING": 1.0,     # Base
+            "RISK_ON": 0.9,      # Slightly reduce
+            "NEUTRAL": 0.7,      # Reduce
+            "RECOVERING": 0.5,   # Reduce further
+            "RISK_OFF": 0.3,     # Minimal
+        }
+    
+    multiplier = regime_multipliers.get(regime, 0.5)
+    
+    # Also consider group performance for the framework
+    group_perf = get_all_group_performance(30)
+    framework_groups = [g for g, info in ENGINE_GROUPS.items() 
+                       if any(e in (INTRADAY_ENGINES if framework == "INTRADAY" else SWING_ENGINES) 
+                              for e in info["engines"])]
+    
+    # Average group performance multiplier
+    perf_multiplier = 1.0
+    valid_groups = 0
+    for group in framework_groups:
+        perf = group_perf.get(group, {})
+        net_r = perf.get("net_r", 0)
+        if net_r > 0:
+            # Positive edge -> slightly more slots
+            perf_multiplier += 0.05
+        elif net_r < -0.2:
+            # Negative edge -> fewer slots
+            perf_multiplier -= 0.1
+        valid_groups += 1
+    
+    if valid_groups > 0:
+        perf_multiplier = max(0.5, min(1.5, perf_multiplier))
+    
+    # Apply both multipliers
+    effective_slots = int(round(base_slots * multiplier * perf_multiplier))
+    
+    # Bounds
+    min_slots = cfg_int("alloc_min_slots", 1)
+    max_slots = cfg_int("alloc_max_slots", 4)
+    
+    return max(min_slots, min(max_slots, effective_slots))
+
+
+def get_engine_group_slots(framework: str, regime: str, base_slots: int) -> dict[str, int]:
+    """
+    Distribute slots across engine groups based on regime alignment.
+    Returns {group: slots} mapping.
+    """
+    from swing.brain.engine_groups import get_group_regime_alignment
+    
+    alignment = get_group_regime_alignment(regime)
+    
+    # Filter to framework-relevant groups
+    framework_engines = INTRADAY_ENGINES if framework == "INTRADAY" else SWING_ENGINES
+    relevant_groups = {}
+    for group, info in alignment.items():
+        group_engines = ENGINE_GROUPS[group]["engines"]
+        if any(e in framework_engines for e in group_engines):
+            relevant_groups[group] = info
+    
+    if not relevant_groups:
+        return {}
+    
+    # Normalize weights
+    total_weight = sum(info["weight"] for info in relevant_groups.values())
+    if total_weight == 0:
+        return {g: 1 for g in relevant_groups}
+    
+    slots = {}
+    remaining = base_slots
+    groups_sorted = sorted(relevant_groups.items(), key=lambda x: x[1]["weight"], reverse=True)
+    
+    for i, (group, info) in enumerate(groups_sorted):
+        if i == len(groups_sorted) - 1:
+            slots[group] = remaining
+        else:
+            share = info["weight"] / total_weight
+            group_slots = max(0, int(round(base_slots * share)))
+            slots[group] = group_slots
+            remaining -= group_slots
+    
+    return slots
+
+
+# Engine lists for dynamic slots
+INTRADAY_ENGINES = [
+    "ORB", "SDN", "VWR", "SQUEEZE", "PULLBACK", 
+    "GAP_AND_GO", "RANGE_FADE", "GAP_DOWN_BOUNCE", 
+    "SHORT_DISTRIBUTION", "IGNITION", "PREV_DAY_LEVELS"
+]
+
+SWING_ENGINES = ["CTL", "SBS", "TPO", "VBD", "IAD", "RSB", "MOM", "RVS", "SEC", "EAP"]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════
+# ENHANCEMENT 5: CROSS-BOOK OPTIMIZATION
+# ═══════════════════════════════════════════════════════════════════════════════════
+
+def cross_book_optimize(swing_verdicts: list[dict], intraday_verdicts: list[dict],
+                        swing_capital: float, intraday_capital: float,
+                        open_positions: list[dict], field: list[dict] | None = None,
+                        regime: str = "NEUTRAL", swing_regime: str = "NEUTRAL") -> tuple[list[dict], list[dict]]:
+    """
+    Joint optimization of swing and intraday books.
+    
+    Principles:
+    1. Total portfolio risk limits apply across both books
+    2. Sector concentration limits are shared
+    3. Correlation across books is considered
+    4. Capital allocation respects framework sleeves
+    5. No new code path bypasses preflight/capacity gates
+    
+    Returns: (optimized_swing_verdicts, optimized_intraday_verdicts)
+    """
+    from config import cfg_float, TOTAL_CAPITAL
+    
+    # Shared constraints
+    sector_cap_pct = cfg_float("portfolio_sector_cap_pct", 35.0)
+    sector_cap_value = TOTAL_CAPITAL * sector_cap_pct / 100.0
+    
+    # Calculate current sector exposure from open positions
+    sector_exposure = {}
+    for pos in open_positions:
+        sec = str(pos.get("sector") or "").lower()
+        sector_exposure[sec] = sector_exposure.get(sec, 0.0) + float(pos.get("invested_value") or 0)
+    
+    # Add pending swing positions
+    swing_taken = [v for v in swing_verdicts if v.get("verdict") == "TAKE"]
+    intraday_taken = [v for v in intraday_verdicts if v.get("verdict") == "TAKE"]
+    
+    # Combined basket recheck across both books
+    all_taken = swing_taken + intraday_taken
+    all_taken.sort(key=lambda v: -(v.get("edge") or 0))
+    
+    kept_swing = set()
+    kept_intraday = set()
+    
+    for v in all_taken:
+        p = v.get("proposal")
+        if not p:
+            continue
+        sec = str((getattr(p, "meta", {}) or {}).get("sector") or "").lower()
+        value = float(getattr(p, "value", 0))
+        
+        if sec and (sector_exposure.get(sec, 0.0) + value) > sector_cap_value:
+            v["verdict"] = "DECLINE"
+            v["reason"] = f"cross-book sector cap: {sec} would exceed {sector_cap_pct}% of total capital"
+            continue
+        
+        sector_exposure[sec] = sector_exposure.get(sec, 0.0) + value
+        
+        if p.framework == "SWING":
+            kept_swing.add(p.key())
+        else:
+            kept_intraday.add(p.key())
+    
+    # Rebuild verdicts with cross-book constraints
+    optimized_swing = []
+    for v in swing_verdicts:
+        p = v.get("proposal")
+        if p and p.key() in kept_swing:
+            optimized_swing.append(v)
+        else:
+            optimized_swing.append(v)
+    
+    optimized_intraday = []
+    for v in intraday_verdicts:
+        p = v.get("proposal")
+        if p and p.key() in kept_intraday:
+            optimized_intraday.append(v)
+        else:
+            optimized_intraday.append(v)
+    
+    # Cross-book correlation check (if enabled)
+    if cfg_bool("alloc_cross_book_correlation", False):
+        optimized_swing, optimized_intraday = _apply_cross_book_correlation(
+            optimized_swing, optimized_intraday, sector_exposure
+        )
+    
+    return optimized_swing, optimized_intraday
+
+
+def _apply_cross_book_correlation(swing_verdicts: list[dict], intraday_verdicts: list[dict],
+                                   sector_exposure: dict) -> tuple[list[dict], list[dict]]:
+    """Apply correlation penalties across swing and intraday books."""
+    # Build correlation cache
+    corr_cache = _build_correlation_cache()
+    
+    # Apply to swing verdicts
+    swing_taken = [v for v in swing_verdicts if v.get("verdict") == "TAKE"]
+    intraday_taken = [v for v in intraday_verdicts if v.get("verdict") == "TAKE"]
+    
+    for v in swing_verdicts:
+        if v.get("verdict") != "TAKE":
+            continue
+        engine = _engine_of_scored(v)
+        penalty = _engine_correlation_penalty(engine, swing_taken + intraday_taken, corr_cache)
+        if penalty < 1.0:
+            v["correlation_penalty"] = penalty
+            # Downgrade if penalty is severe
+            if penalty < 0.5:
+                v["verdict"] = "DECLINE"
+                v["reason"] = f"cross-book correlation penalty: {engine} too correlated with existing positions"
+    
+    # Apply to intraday verdicts
+    for v in intraday_verdicts:
+        if v.get("verdict") != "TAKE":
+            continue
+        engine = _engine_of_scored(v)
+        penalty = _engine_correlation_penalty(engine, swing_taken + intraday_taken, corr_cache)
+        if penalty < 1.0:
+            v["correlation_penalty"] = penalty
+            if penalty < 0.5:
+                v["verdict"] = "DECLINE"
+                v["reason"] = f"cross-book correlation penalty: {engine} too correlated with existing positions"
+    
+    return swing_verdicts, intraday_verdicts
+
+
+def get_cross_book_capital_allocation(total_capital: float, swing_regime: str, intraday_regime: str) -> dict:
+    """
+    Calculate optimal capital allocation between swing and intraday books.
+    Returns allocation percentages and amounts.
+    """
+    from swing.brain.engine_groups import get_group_regime_alignment
+    
+    # Get group alignment for swing regime
+    swing_alignment = get_group_regime_alignment(swing_regime)
+    swing_weight = sum(a["weight"] * a["net_r_30d"] for a in swing_alignment.values() if a["net_r_30d"] > 0)
+    
+    # Intraday uses intraday regime
+    # Map intraday regime to swing regime for comparison
+    from swing.signals.engine_registry import INTRADAY_TO_SWING_REGIME
+    mapped_regime = INTRADAY_TO_SWING_REGIME.get(intraday_regime, "NEUTRAL")
+    intraday_alignment = get_group_regime_alignment(mapped_regime)
+    intraday_weight = sum(a["weight"] * a["net_r_30d"] for a in intraday_alignment.values() if a["net_r_30d"] > 0)
+    
+    # Normalize
+    total_weight = swing_weight + intraday_weight
+    if total_weight <= 0:
+        return {"swing_pct": 60.0, "intraday_pct": 40.0}  # Default
+    
+    swing_pct = swing_weight / total_weight * 100
+    intraday_pct = intraday_weight / total_weight * 100
+    
+    # Apply bounds (swing 50-70%, intraday 30-50%)
+    swing_pct = max(50.0, min(70.0, swing_pct))
+    intraday_pct = 100.0 - swing_pct
+    
+    return {
+        "swing_pct": round(swing_pct, 1),
+        "intraday_pct": round(intraday_pct, 1),
+        "swing_capital": round(total_capital * swing_pct / 100, 2),
+        "intraday_capital": round(total_capital * intraday_pct / 100, 2),
+        "swing_regime": swing_regime,
+        "intraday_regime": intraday_regime,
+        "mapped_intraday_regime": mapped_regime,
+    }

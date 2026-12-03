@@ -37,7 +37,9 @@ ALLOWED: dict[str, str] = {
     "nse_holidays": "snapshot",
     "event_calendar": "snapshot",
     "intraday_setups": "append",
-    "signal_output_daily": "append",
+    # signal_output_daily is intentionally NOT cached: send_alerts must read
+    # fresh data after final_snapshot writes it. Caching it risks serving
+    # stale/empty rows when an upstream write fails before cache invalidation.
     "allocation_decisions": "append",
     "intraday_broker_log": "append",
     "swing_same_day_candidates": "append",

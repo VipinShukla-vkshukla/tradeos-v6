@@ -645,8 +645,8 @@ __all__ = [
     # Defaults
     "build_default_engine_intelligence", "get_default_exit_policy", "get_default_sizing_rules",
     # Backward compat (existing functions still work)
-    "load_registry", "engine_lifecycle", "is_runnable", "counts_toward_composite",
-    "engine_family", "engine_gates", "engine_min_score", "passes_gates", "gate_funnel",
+    "engine_lifecycle", "is_runnable", "counts_toward_composite",
+    "engine_gates", "engine_min_score", "passes_gates", "gate_funnel",
     "check_gate", "derive_fields",
     # Constants
     "FAMILIES", "ENGINES", "DEFAULT_ENGINE_CONFIG",

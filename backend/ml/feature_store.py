@@ -1,0 +1,281 @@
+"""
+TradeOS v7 — ML Feature Store
+=============================
+Point-in-time feature capture for ML edge prediction.
+
+Features are captured at signal time (when the setup is detected) and stored
+with enough context to join later with realized outcomes. This avoids temporal
+leakage — the model trains on features that existed when the decision was
+made, not on values that drifted afterward.
+
+Tables:
+  ml_features — one row per proposal, features at signal time
+  ml_labels   — one row per resolved trade, realized R and win/loss
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from loguru import logger
+from config import get_supabase, cfg_int, cfg_bool
+
+
+ML_FEATURE_TABLE = "ml_features"
+ML_LABEL_TABLE = "ml_labels"
+
+
+def ensure_tables(sb=None) -> bool:
+    """
+    Idempotently ensure ml_features and ml_labels tables exist.
+    Called on first use; after this, inserts proceed normally.
+    """
+    sb = sb or get_supabase()
+    try:
+        # Probe tables — if they exist, SELECT returns successfully
+        sb.table(ML_FEATURE_TABLE).select("id").limit(1).execute()
+        sb.table(ML_LABEL_TABLE).select("id").limit(1).execute()
+        return True
+    except Exception:
+        # Tables likely don't exist; they are created via migration
+        logger.warning(
+            f"ml feature/label tables not found — run migration for {ML_FEATURE_TABLE} "
+            f"and {ML_LABEL_TABLE}"
+        )
+        return False
+
+
+# ── FEATURE CAPTURE ──────────────────────────────────────────────────────────
+
+FEATURE_COLUMNS = [
+    # Stock technicals
+    "rsi_daily", "rsi_weekly", "rsi_monthly", "adx", "vol_ratio",
+    "delivery_pct", "atr_pct", "ret_6m", "dist_sma50", "rs_vs_nifty",
+    "consol_range", "breakout_setup",
+    # Signal quality
+    "score_adjusted", "days_in_list", "validity_score",
+    # Setup context
+    "expected_r_msl", "trend_maturity", "velocity_state", "eap_action",
+    # Market context at signal time
+    "regime", "sector_rank", "india_vix", "nifty_5d_chg_pct",
+    "above_200dma_pct", "fii_net_20d",
+]
+
+
+def extract_features(row: dict, context: dict | None = None) -> dict:
+    """
+    Extract ML features from a proposal row at signal time.
+    Point-in-time correct: values are taken from the signal_log / setup row,
+    never recomputed from today's data.
+    """
+    context = context or {}
+    feats: dict[str, Any] = {}
+    for col in FEATURE_COLUMNS:
+        val = row.get(col)
+        if val is None:
+            val = context.get(col)
+        feats[col] = val
+    return feats
+
+
+def record_proposal_features(
+    symbol: str,
+    framework: str,
+    engine: str,
+    trade_date: str,
+    features: dict,
+    context: dict | None = None,
+    sb=None,
+) -> str | None:
+    """
+    Record point-in-time features for a proposal.
+    Returns the inserted row id, or None on failure.
+    """
+    sb = sb or get_supabase()
+    try:
+        row = {
+            "symbol": symbol,
+            "framework": framework,
+            "engine": engine,
+            "trade_date": trade_date,
+            "features": json.dumps(features, default=str),
+            "context": json.dumps(context or {}, default=str),
+            "created_at": "now()",
+        }
+        resp = sb.table(ML_FEATURE_TABLE).insert(row).execute()
+        data = resp.data or []
+        return data[0].get("id") if data else None
+    except Exception as e:
+        logger.debug(f"  feature store: failed to record {symbol}/{engine}: {e}")
+        return None
+
+
+# ── LABEL CAPTURE ────────────────────────────────────────────────────────────
+
+def record_resolved_outcome(
+    symbol: str,
+    framework: str,
+    engine: str,
+    trade_date: str,
+    r_multiple: float,
+    win: bool,
+    outcome_pct: float | None = None,
+    hold_days: float | None = None,
+    sb=None,
+) -> str | None:
+    """
+    Record the realized outcome for a previously recorded proposal.
+    Joins back to ml_features via (symbol, framework, engine, trade_date).
+    """
+    sb = sb or get_supabase()
+    try:
+        row = {
+            "symbol": symbol,
+            "framework": framework,
+            "engine": engine,
+            "trade_date": trade_date,
+            "r_multiple": r_multiple,
+            "win": 1 if win else 0,
+            "outcome_pct": outcome_pct,
+            "hold_days": hold_days,
+            "resolved_at": "now()",
+        }
+        resp = sb.table(ML_LABEL_TABLE).insert(row).execute()
+        data = resp.data or []
+        return data[0].get("id") if data else None
+    except Exception as e:
+        logger.debug(f"  feature store: failed to record label for {symbol}/{engine}: {e}")
+        return None
+
+
+# ── TRAINING DATA FETCH ──────────────────────────────────────────────────────
+
+def fetch_training_data(
+    sb=None,
+    engine: str | None = None,
+    lookback_days: int = 90,
+    min_features: int = 1,
+) -> list[dict]:
+    """
+    Fetch joined feature+label rows for training.
+    Each row has all FEATURE_COLUMNS plus target fields: r_multiple, win.
+    """
+    sb = sb or get_supabase()
+    try:
+        since = None
+        if lookback_days > 0:
+            since = str(date.today() - timedelta(days=lookback_days))
+
+        # Query labels joined to features
+        q = (
+            sb.table(ML_LABEL_TABLE)
+            .select(
+                "symbol, framework, engine, trade_date, r_multiple, win, "
+                "outcome_pct, hold_days, resolved_at,"
+                + ML_FEATURE_TABLE + "("
+                + ",".join(FEATURE_COLUMNS + ["features", "context"])
+                + ")"
+            )
+        )
+        if since:
+            q = q.gte("trade_date", since)
+        if engine:
+            q = q.eq("engine", engine)
+
+        rows = q.execute().data or []
+
+        # Flatten: features jsonb column is a dict; merge into top-level
+        flat = []
+        for r in rows:
+            feat = r.get(ML_FEATURE_TABLE)
+            if isinstance(feat, str):
+                try:
+                    feat = json.loads(feat)
+                except Exception:
+                    feat = {}
+            if not isinstance(feat, dict):
+                feat = {}
+            merged = {**feat}
+            merged.update({
+                "symbol": r.get("symbol"),
+                "framework": r.get("framework"),
+                "engine": r.get("engine"),
+                "trade_date": r.get("trade_date"),
+                "target_r": r.get("r_multiple"),
+                "target_win": r.get("win"),
+                "outcome_pct": r.get("outcome_pct"),
+                "hold_days": r.get("hold_days"),
+            })
+            flat.append(merged)
+
+        # Filter rows with minimum feature coverage
+        valid = [
+            row for row in flat
+            if sum(1 for c in FEATURE_COLUMNS if row.get(c) is not None) >= min_features
+            and row.get("target_r") is not None
+        ]
+
+        logger.info(
+            f"  feature store: fetched {len(flat)} labeled rows, "
+            f"{len(valid)} with sufficient features (engine={engine or 'all'})"
+        )
+        return valid
+
+    except Exception as e:
+        logger.warning(f"  feature store: training data fetch failed: {e}")
+        return []
+
+
+def feature_coverage(engine: str | None = None, lookback_days: int = 30) -> dict:
+    """
+    Report feature coverage stats — how many rows have each feature populated.
+    Useful for monitoring data quality before training.
+    """
+    sb = get_supabase()
+    try:
+        since = str(date.today() - timedelta(days=lookback_days))
+        rows = (
+            sb.table(ML_FEATURE_TABLE)
+            .select("engine," + ",".join(FEATURE_COLUMNS))
+            .gte("trade_date", since)
+            .execute()
+            .data or []
+        )
+        if engine:
+            rows = [r for r in rows if r.get("engine") == engine]
+
+        total = len(rows)
+        if total == 0:
+            return {"total": 0, "coverage": {}}
+
+        coverage = {}
+        for col in FEATURE_COLUMNS:
+            non_null = sum(1 for r in rows if r.get(col) is not None)
+            coverage[col] = round(non_null / total * 100, 1)
+
+        return {"total": total, "coverage": coverage}
+
+    except Exception as e:
+        logger.warning(f"  feature store: coverage report failed: {e}")
+        return {"total": 0, "coverage": {}, "error": str(e)}
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="ML Feature Store")
+    ap.add_argument("--coverage", action="store_true", help="Show feature coverage")
+    ap.add_argument("--engine", help="Filter by engine")
+    ap.add_argument("--days", type=int, default=30, help="Lookback days")
+    args = ap.parse_args()
+
+    if args.coverage:
+        cov = feature_coverage(args.engine, args.days)
+        print(f"Total rows: {cov['total']}")
+        for col, pct in sorted(cov.get("coverage", {}).items()):
+            print(f"  {col:<25} {pct}%")
