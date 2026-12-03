@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
 from config import cfg_float, cfg_int, get_supabase, today_ist, fetch_all
+from swing.signals.engine_params import get_pead_params, get_acc_params
 
 
 def _results_dates(sb, lookback_days: int = 30) -> dict[str, str]:
@@ -163,12 +164,13 @@ def run_pead(stock_map: dict, sector_rank: dict, sb=None) -> dict:
     """
     sb = sb or get_supabase()
     results = {}
+    params = get_pead_params()
 
-    window   = cfg_int("pead_window_days", 5)          # sessions since results
-    min_gap  = cfg_float("pead_min_gap_pct", 2.0)      # the reaction must be real
-    max_gap  = cfg_float("pead_max_gap_pct", 12.0)     # above this it is a repricing, not a drift
-    min_deliv = cfg_float("pead_min_delivery_pct", 45.0)
-    min_vol_r = cfg_float("pead_min_vol_ratio", 1.5)
+    window   = params["window_days"]
+    min_gap  = params["min_gap_pct"]
+    max_gap  = params["max_gap_pct"]
+    min_deliv = params["min_delivery_pct"]
+    min_vol_r = params["min_vol_ratio"]
 
     events = _results_dates(sb, lookback_days=window * 3)
     if not events:
@@ -235,21 +237,21 @@ def run_pead(stock_map: dict, sector_rank: dict, sb=None) -> dict:
         above_50 = bool(s.get("above_sma50"))
         rsi_d    = float(s.get("rsi_daily") or 0)
 
-        if not (min_gap <= gap <= max_gap):   continue
-        if delivery < min_deliv:              continue   # the confirmation leg
-        if vol_r < min_vol_r:                 continue
+        if not (params["min_gap_pct"] <= gap <= params["max_gap_pct"]):   continue
+        if delivery < params["min_delivery_pct"]:              continue   # the confirmation leg
+        if vol_r < params["min_vol_ratio"]:                 continue
         if not above_50:                      continue
         # Above ~80 the drift has already been taken and what remains is the
         # crowded part of it.
-        if rsi_d >= cfg_float("pead_max_rsi", 80.0):
+        if rsi_d >= params["max_rsi"]:
             continue
 
         score = 40.0
         score += min(gap * 3.0, 20.0)                       # a bigger surprise drifts further
-        score += min((delivery - min_deliv) * 0.6, 18.0)    # conviction of the buyer
-        score += min((vol_r - min_vol_r) * 6.0, 12.0)       # participation
+        score += min((delivery - params["min_delivery_pct"]) * 0.6, 18.0)    # conviction of the buyer
+        score += min((vol_r - params["min_vol_ratio"]) * 6.0, 12.0)       # participation
         # Freshness: drift decays. Day 1 is worth more than day 5.
-        score += max(0.0, (window - days_since + 1) * 2.0)
+        score += max(0.0, (params["window_days"] - days_since + 1) * 2.0)
         if sector_rank.get(s.get("sector", ""), 99) <= 8:
             score += 6.0
 
@@ -285,11 +287,12 @@ def run_acc(stock_map: dict, sector_rank: dict, sb=None) -> dict:
     """
     sb = sb or get_supabase()
     results = {}
+    params = get_acc_params()
 
-    lookback  = cfg_int("acc_lookback_sessions", 20)
-    min_days  = cfg_int("acc_min_elevated_days", 8)     # how many must be elevated
-    elevated  = cfg_float("acc_elevated_delivery_pct", 55.0)
-    max_run   = cfg_float("acc_max_pct_from_low", 25.0) # already-run names are not accumulation
+    lookback  = params["lookback_sessions"]
+    min_days  = params["min_elevated_days"]     # how many must be elevated
+    elevated  = params["elevated_delivery_pct"]
+    max_run   = params["max_pct_from_low"]      # already-run names are not accumulation
 
     symbols = list(stock_map.keys())
     hist: dict[str, list[float]] = {}
@@ -340,7 +343,7 @@ def run_acc(stock_map: dict, sector_rank: dict, sb=None) -> dict:
         low52  = float(s.get("low_52w") or 0)
         close  = float(s.get("close") or 0)
         if low52 > 0 and close > 0:
-            if (close - low52) / low52 * 100.0 > max_run * 4:
+            if (close - low52) / low52 * 100.0 > params["max_pct_from_low"] * 4:
                 continue
 
         above_50 = bool(s.get("above_sma50"))

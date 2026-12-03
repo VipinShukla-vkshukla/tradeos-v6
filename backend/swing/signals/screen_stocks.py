@@ -79,6 +79,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from loguru import logger
 from config import get_supabase, today_ist, IST, cfg, cfg_bool, is_kill_switch_active, DRY_RUN
+from swing.signals.engine_params import (
+    get_param, get_ctl_params, get_sbs_params, get_tpo_params,
+    get_pead_params, get_acc_params, get_eap_params,
+    get_vbd_params, get_iad_params, get_rsb_params, get_mom_params,
+    get_rvs_params, get_sec_params,
+    get_regime_weight, ENGINE_PARAM_SPACES,
+)
 
 # ── Config defaults (overridable via system_config) ────────────────────────────
 MAX_SYMBOLS          = 30     # top N to write to master_shortlist
@@ -89,11 +96,12 @@ WRITE_ALL_QUALIFIED  = True   # True = write all to msl_computed | False = write
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# REGIME ENGINE WEIGHTS — NEW v1.1
+# REGIME ENGINE WEIGHTS — Loaded from ENGINE_INTELLIGENCE_v2
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Per-regime multipliers applied to each engine's raw score during aggregation.
-# Encodes which engines are most reliable/relevant in each market state.
+# Now loaded from ENGINE_INTELLIGENCE_v2.engine_regime_map (group-level + per-engine).
+# Falls back to defaults if not configured.
 #
 # Design rationale:
 #   TRENDING:   Trend-following engines (CTL, MOM) at their most reliable.
@@ -106,7 +114,39 @@ WRITE_ALL_QUALIFIED  = True   # True = write all to msl_computed | False = write
 #   RISK OFF:   Bear market. Only highest-conviction quality signals surface.
 #               RVS/IAD still valid for open_syms and force_include.
 #               MOM/CTL/VBD heavily penalised — chasing in bear = capital destruction.
-#
+
+def get_regime_engine_weights() -> dict:
+    """
+    Load engine weights from ENGINE_INTELLIGENCE_v2.
+    Combines group-level weights with per-engine overrides.
+    """
+    from swing.signals.engine_registry import load_intelligence, ENGINE_GROUPS, ENGINE_REGIME_MAP
+    
+    intelligence = load_intelligence()
+    engines = intelligence.get("engines", {})
+    groups = intelligence.get("groups", ENGINE_GROUPS)
+    
+    # Build weights from group-level + per-engine overrides
+    weights = {}
+    for regime in ("TRENDING", "RISK ON", "NEUTRAL", "RECOVERING", "RISK OFF"):
+        weights[regime] = {}
+        
+        # Start with group-level weights
+        for group, info in groups.items():
+            group_weights = info.get("regime_weights", {})
+            group_weight = group_weights.get(regime, 1.0)
+            for eng in info.get("engines", []):
+                weights[regime][eng] = group_weight
+        
+        # Override with per-engine regime weights
+        for eng, reg_weights in ENGINE_REGIME_MAP.items():
+            if regime in reg_weights:
+                weights[regime][eng] = reg_weights[regime]
+    
+    return weights
+
+
+# Default fallback (used if ENGINE_INTELLIGENCE not loaded)
 _REGIME_ENGINE_WEIGHTS_DEFAULT = {
     "TRENDING":   {"CTL": 1.2, "MOM": 1.2, "SBS": 1.1, "VBD": 1.0,
                    "IAD": 1.0, "RSB": 1.0, "TPO": 1.0, "RVS": 0.7, "SEC": 1.0, "EAP": 1.0},
@@ -119,9 +159,6 @@ _REGIME_ENGINE_WEIGHTS_DEFAULT = {
     "RISK OFF":   {"CTL": 0.6, "MOM": 0.5, "SBS": 0.7, "VBD": 0.6,
                    "IAD": 1.2, "RSB": 1.2, "TPO": 0.7, "RVS": 1.4, "SEC": 1.0, "EAP": 0.6},
 }
-
-# ─────────────────────────────────────────────────────────────────────────────
-# SECTOR INFLUENCE — SINGLE POINT OF APPLICATION
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # Sector rank was applied FIVE times to the same stock, compounding:
@@ -390,12 +427,13 @@ def get_event_action(symbol: str, sector: str, events: list, buffer_days: int = 
 
 def run_ctl(stock_map, sector_rank, cfg_ctl):
     results = {}
-    max_sector_rank = cfg_ctl.get("max_sector_rank", get_sector_gate("CTL", 8))
-    min_monthly_rsi = cfg_ctl.get("min_monthly_rsi", 58)
-    min_weekly_rsi  = cfg_ctl.get("min_weekly_rsi", 58)
-    min_6m_return   = cfg_ctl.get("min_6m_return", 0)
-    max_atr_pct     = cfg_ctl.get("max_atr_pct", 4.5)
-    min_market_cap  = cfg_ctl.get("min_market_cap", 300)
+    params = get_ctl_params()
+    max_sector_rank = params["max_sector_rank"]
+    min_monthly_rsi = params["min_monthly_rsi"]
+    min_weekly_rsi  = params["min_weekly_rsi"]
+    min_6m_return   = params["min_6m_return"]
+    max_atr_pct     = params["max_atr_pct"]
+    min_market_cap  = params["min_market_cap"]
 
     for sym, s in stock_map.items():
         sector = s.get("sector", "")
@@ -424,30 +462,46 @@ def run_ctl(stock_map, sector_rank, cfg_ctl):
 
         score += sector_bonus(s_rank)
 
-        if 60 <= rsi_m <= 72:   score += 20
-        elif rsi_m > 72:         score += 10
-        elif rsi_m >= 58:        score += 12
-
-        if rsi_w >= 62:          score += 15
-        elif rsi_w >= 58:        score += 10
-
-        if 15 <= ret_6m <= 50:   score += 15
-        elif ret_6m > 0:         score += 8
-        elif ret_6m > 50:        score += 5
-
-        if adx >= 28:            score += 10
-        elif adx >= 20:          score += 6
-        elif adx >= 12:          score += 2
-
-        if vol_r >= 1.5:         score += 8
-        elif vol_r >= 1.1:       score += 4
-
-        if sma_cross:            score += 15
-
-        if macd_h > 0.5:         score += 12
-        elif macd_h > 0:         score += 8
-        elif macd_h > -0.3:      score += 4
-        elif macd_h < -1.0:      score -= 6
+        # CTL scoring bands - now configurable via ENGINE_INTELLIGENCE
+        ctl_score_params = {
+            "rsi_monthly_bands": get_param("CTL", "rsi_monthly_bands", [(60, 72, 20), (58, 59, 12), (73, 100, 10)]),
+            "rsi_weekly_bands": get_param("CTL", "rsi_weekly_bands", [(62, 100, 15), (58, 61, 10)]),
+            "ret_6m_bands": get_param("CTL", "ret_6m_bands", [(15, 50, 15), (1, 14, 8), (51, 100, 5)]),
+            "adx_bands": get_param("CTL", "adx_bands", [(28, 100, 10), (20, 27, 6), (12, 19, 2)]),
+            "vol_r_bands": get_param("CTL", "vol_r_bands", [(1.5, 100, 8), (1.1, 1.49, 4)]),
+            "sma_cross_score": get_param("CTL", "sma_cross_score", 15),
+            "macd_bands": get_param("CTL", "macd_bands", [(0.5, 100, 12), (0, 0.49, 8), (-0.3, -0.01, 4), (-100, -1.01, -6)]),
+        }
+        
+        # Apply scoring using configurable bands
+        for lo, hi, pts in ctl_score_params["rsi_monthly_bands"]:
+            if lo <= rsi_m <= hi:
+                score += pts
+                break
+        for lo, hi, pts in ctl_score_params["rsi_weekly_bands"]:
+            if lo <= rsi_w <= hi:
+                score += pts
+                break
+        for lo, hi, pts in ctl_score_params["ret_6m_bands"]:
+            if lo <= ret_6m <= hi:
+                score += pts
+                break
+        for lo, hi, pts in ctl_score_params["adx_bands"]:
+            if lo <= adx <= hi:
+                score += pts
+                break
+        for lo, hi, pts in ctl_score_params["vol_r_bands"]:
+            if lo <= vol_r <= hi:
+                score += pts
+                break
+        
+        if sma_cross:
+            score += ctl_score_params["sma_cross_score"]
+        
+        for lo, hi, pts in ctl_score_params["macd_bands"]:
+            if lo <= macd_h <= hi:
+                score += pts
+                break
 
         results[sym] = round(score, 1)
 
@@ -463,13 +517,14 @@ def run_sbs(stock_map: dict, sector_rank: dict, cfg_sbs: dict) -> dict:
            PSAR confirmation, proximity to 30d high (approach to resistance).
     """
     results = {}
-    max_sector_rank = cfg_sbs.get("max_sector_rank", get_sector_gate("SBS", 10))
-    min_daily_rsi   = cfg_sbs.get("min_daily_rsi", 52)
-    min_weekly_rsi  = cfg_sbs.get("min_weekly_rsi", 54)
-    max_atr_pct     = cfg_sbs.get("max_atr_pct", 5.5)
-    min_vol_ratio   = cfg_sbs.get("min_vol_ratio", 1.1)
-    max_consol      = cfg_sbs.get("max_consol_pct", 15)
-    min_market_cap  = cfg_sbs.get("min_market_cap", 300)
+    params = get_sbs_params()
+    max_sector_rank = params["max_sector_rank"]
+    min_daily_rsi   = params["min_daily_rsi"]
+    min_weekly_rsi  = params["min_weekly_rsi"]
+    max_atr_pct     = params["max_atr_pct"]
+    min_vol_ratio   = params["min_vol_ratio"]
+    max_consol      = params["max_consol_pct"]
+    min_market_cap  = params["min_market_cap"]
 
     for sym, s in stock_map.items():
         sector = s.get("sector", "")
@@ -507,28 +562,63 @@ def run_sbs(stock_map: dict, sector_rank: dict, cfg_sbs: dict) -> dict:
         adx      = float(s.get("adx") or 0)
 
         score += sector_bonus(s_rank)
-        if 55 <= rsi_d <= 68:    score += 18
-        elif 52 <= rsi_d < 55:   score += 12
-        elif rsi_d > 68:         score += 6
-        if rsi_w >= 58:          score += 12
-        elif rsi_w >= 54:        score += 7
-        if bb_squeeze:           score += 15
-        if bb_width_pct < 4.5:  score += 8
-        if consol < 6:           score += 10
-        elif consol < 10:        score += 6
-        if vol_r >= 2.0:         score += 10
-        elif vol_r >= 1.4:       score += 6
-        if delivery >= 55:       score += 10
-        elif delivery >= 42:     score += 5
+
+        # SBS scoring bands - now configurable via ENGINE_INTELLIGENCE
+        sbs_score_params = {
+            "rsi_d_bands": get_param("SBS", "rsi_d_bands", [(55, 68, 18), (52, 54, 12), (69, 100, 6)]),
+            "rsi_w_bands": get_param("SBS", "rsi_w_bands", [(58, 100, 12), (54, 57, 7)]),
+            "bb_squeeze_score": get_param("SBS", "bb_squeeze_score", 15),
+            "bb_width_bands": get_param("SBS", "bb_width_bands", [(0, 4.5, 8)]),
+            "consol_bands": get_param("SBS", "consol_bands", [(0, 5, 10), (6, 9, 6)]),
+            "vol_r_bands": get_param("SBS", "vol_r_bands", [(2.0, 100, 10), (1.4, 1.99, 6)]),
+            "delivery_bands": get_param("SBS", "delivery_bands", [(55, 100, 10), (42, 54, 5)]),
+            "pct_away_bands": get_param("SBS", "pct_away_bands", [(0, 1.99, 10), (2, 4.99, 6), (5, 7.99, 3)]),
+            "wk_hh_hl_score": get_param("SBS", "wk_hh_hl_score", 8),
+            "wk_hl_score": get_param("SBS", "wk_hl_score", 4),
+            "breakout_setup_score": get_param("SBS", "breakout_setup_score", 5),
+            "bk_trigger_score": get_param("SBS", "bk_trigger_score", 5),
+        }
+        
+        for lo, hi, pts in sbs_score_params["rsi_d_bands"]:
+            if lo <= rsi_d <= hi:
+                score += pts
+                break
+        for lo, hi, pts in sbs_score_params["rsi_w_bands"]:
+            if lo <= rsi_w <= hi:
+                score += pts
+                break
+        if bb_squeeze:
+            score += sbs_score_params["bb_squeeze_score"]
+        for lo, hi, pts in sbs_score_params["bb_width_bands"]:
+            if lo <= bb_width_pct <= hi:
+                score += pts
+                break
+        for lo, hi, pts in sbs_score_params["consol_bands"]:
+            if lo <= consol <= hi:
+                score += pts
+                break
+        for lo, hi, pts in sbs_score_params["vol_r_bands"]:
+            if lo <= vol_r <= hi:
+                score += pts
+                break
+        for lo, hi, pts in sbs_score_params["delivery_bands"]:
+            if lo <= delivery <= hi:
+                score += pts
+                break
         if high_30d > 0 and close > 0:
             pct_away = (high_30d - close) / high_30d * 100
-            if pct_away < 2:     score += 10
-            elif pct_away < 5:   score += 6
-            elif pct_away < 8:   score += 3
-        if wk_hh and wk_hl:     score += 8
-        elif wk_hl:              score += 4
-        if bool(s.get("breakout_setup")): score += 5
-        if bool(s.get("bk_trigger")):     score += 5
+            for lo, hi, pts in sbs_score_params["pct_away_bands"]:
+                if lo <= pct_away <= hi:
+                    score += pts
+                    break
+        if wk_hh and wk_hl:
+            score += sbs_score_params["wk_hh_hl_score"]
+        elif wk_hl:
+            score += sbs_score_params["wk_hl_score"]
+        if bool(s.get("breakout_setup")):
+            score += sbs_score_params["breakout_setup_score"]
+        if bool(s.get("bk_trigger")):
+            score += sbs_score_params["bk_trigger_score"]
 
         results[sym] = round(score, 1)
 
@@ -551,25 +641,12 @@ def run_tpo(ctl_results: dict, stock_map: dict, cfg_tpo: dict, regime_name: str)
       RISK OFF         → RSI 38–50  (need deep pullback to justify any new entry)
     """
     results = {}
-
-    # ── Regime-aware RSI window — all 5 states now handled explicitly ─────────
-    if regime_name in ("TRENDING", "RISK ON"):
-        rsi_min, rsi_max = 44, 58
-    elif regime_name == "RECOVERING":
-        # NEW v1.1: RECOVERING sits between NEUTRAL and RISK OFF.
-        # Market bouncing from lows means quality pullbacks go deeper before
-        # recovering — buying too early risks catching a dead-cat bounce.
-        # The 40–53 window reflects that trust has not yet been fully restored.
-        rsi_min, rsi_max = 40, 53
-    elif regime_name == "RISK OFF":
-        rsi_min, rsi_max = 38, 50
-    else:
-        # NEUTRAL — config default
-        rsi_min, rsi_max = cfg_tpo.get("min_rsi", 42), cfg_tpo.get("max_rsi", 55)
-
-    max_dist_sma50 = cfg_tpo.get("max_dist_sma50", 4)
-    max_atr_pct    = cfg_tpo.get("max_atr_pct", 4)
-    max_ctl_rank   = cfg_tpo.get("max_ctl_rank", 15)
+    params = get_tpo_params(regime_name)
+    rsi_min = params["min_rsi"]
+    rsi_max = params["max_rsi"]
+    max_dist_sma50 = params["max_dist_sma50"]
+    max_atr_pct    = params["max_atr_pct"]
+    max_ctl_rank   = params["max_ctl_rank"]
 
     for sym in ctl_results:
         s = stock_map.get(sym, {})
@@ -589,26 +666,41 @@ def run_tpo(ctl_results: dict, stock_map: dict, cfg_tpo: dict, regime_name: str)
         vol_r    = float(s.get("vol_ratio") or 0)
         delivery = float(s.get("delivery_pct") or 0)
 
-        if 46 <= rsi_d <= 53:    score += 20
-        elif 44 <= rsi_d < 46:   score += 14
-        elif rsi_d <= 58:        score += 10
-
-        if dist_50 < 1.5:        score += 15
-        elif dist_50 < 3:        score += 10
-        elif dist_50 < 4:        score += 5
-
-        if macd_h > 0:           score += 10
-        elif macd_h > -0.5:      score += 8
-        elif macd_h > -1:        score += 4
-
-        if rsi_w >= 58:          score += 10
-        elif rsi_w >= 52:        score += 6
-
-        if vol_r >= 1.3 and delivery >= 50:   score += 12
-        elif vol_r >= 1.1 or delivery >= 45:  score += 6
-
+        # TPO scoring bands - now configurable via ENGINE_INTELLIGENCE
+        tpo_score_params = {
+            "rsi_d_bands": get_param("TPO", "rsi_d_bands", [(46, 53, 20), (44, 45, 14), (0, 58, 10)]),
+            "dist_50_bands": get_param("TPO", "dist_50_bands", [(0, 1.49, 15), (1.5, 2.99, 10), (3, 3.99, 5)]),
+            "macd_bands": get_param("TPO", "macd_bands", [(0, 100, 10), (-0.5, -0.01, 8), (-1, -0.51, 4)]),
+            "rsi_w_bands": get_param("TPO", "rsi_w_bands", [(58, 100, 10), (52, 57, 6)]),
+            "vol_del_bands": get_param("TPO", "vol_del_bands", [("high", 12), ("med", 6)]),
+            "ctl_weight": get_param("TPO", "ctl_weight", 0.3),
+        }
+        
+        for lo, hi, pts in tpo_score_params["rsi_d_bands"]:
+            if lo <= rsi_d <= hi:
+                score += pts
+                break
+        for lo, hi, pts in tpo_score_params["dist_50_bands"]:
+            if lo <= dist_50 <= hi:
+                score += pts
+                break
+        for lo, hi, pts in tpo_score_params["macd_bands"]:
+            if lo <= macd_h <= hi:
+                score += pts
+                break
+        for lo, hi, pts in tpo_score_params["rsi_w_bands"]:
+            if lo <= rsi_w <= hi:
+                score += pts
+                break
+        
+        # Vol + delivery combo
+        if vol_r >= 1.3 and delivery >= 50:
+            score += tpo_score_params["vol_del_bands"][0][1]
+        elif vol_r >= 1.1 or delivery >= 45:
+            score += tpo_score_params["vol_del_bands"][1][1]
+        
         ctl_score = ctl_results.get(sym, 0)
-        score += ctl_score * 0.3
+        score += ctl_score * tpo_score_params["ctl_weight"]
 
         results[sym] = round(score, 1)
 
@@ -621,9 +713,10 @@ def run_eap_overlay(candidates: dict, stock_map: dict, event_rows: list, cfg_eap
     Event-Accelerated Plays — EVOLVED overlay.
     Returns adjusted {symbol: score_delta} — applied on top of base scores.
     """
-    buffer_days  = int(cfg_eap.get("pre_event_days", 2))
-    post_boost   = float(cfg_eap.get("post_event_aggression", 2))
-    pre_penalty  = float(cfg_eap.get("pre_event_aggression", 1))
+    params = get_eap_params()
+    buffer_days  = params["pre_event_days"]
+    post_boost   = params["post_event_aggression"]
+    pre_penalty  = params["pre_event_aggression"]
 
     adjustments = {}
     for sym in candidates:
@@ -647,10 +740,11 @@ def run_eap_overlay(candidates: dict, stock_map: dict, event_rows: list, cfg_eap
 def run_vbd(stock_map: dict, sector_rank: dict) -> dict:
     """
     Velocity Burst Detector — single-session 3-6% move + institutional confirm.
-    No regime gating here — regime weight in REGIME_ENGINE_WEIGHTS reduces impact
+    No regime gating here — regime weight in ENGINE_INTELLIGENCE reduces impact
     in RECOVERING/RISK OFF rather than eliminating it entirely.
     """
     results = {}
+    params = get_vbd_params()
     for sym, s in stock_map.items():
         sector  = s.get("sector", "")
         pct_chg = float(s.get("pct_change") or 0)
@@ -662,10 +756,10 @@ def run_vbd(stock_map: dict, sector_rank: dict) -> dict:
         market_cap = float(s.get("market_cap") or 0)
         s_rank  = sector_rank.get(sector, 99)
 
-        if pct_chg < 3.0:             continue
-        if pct_chg > 12.0:            continue
-        if vol_r < 1.8:               continue
-        if delivery < 35:             continue
+        if pct_chg < params["pct_chg_min"]:             continue
+        if pct_chg > params["pct_chg_max"]:            continue
+        if vol_r < params["vol_r_min"]:               continue
+        if delivery < params["delivery_min"]:             continue
         if market_cap < MIN_MARKET_CAP: continue
         if not above_50:              continue
         if s_rank > get_sector_gate("VBD", 12):  continue
@@ -697,9 +791,10 @@ def run_iad(stock_map: dict, sector_rank: dict) -> dict:
     """
     Institutional Accumulation Detector — quiet delivery + RS + volume expansion.
     Most valuable scanner in RECOVERING — institutions accumulate before price moves.
-    Engine weight boosted to 1.3x in RECOVERING and 1.2x in RISK OFF via REGIME_ENGINE_WEIGHTS.
+    Engine weight boosted to 1.3x in RECOVERING and 1.2x in RISK OFF via ENGINE_INTELLIGENCE.
     """
     results = {}
+    params = get_iad_params()
     for sym, s in stock_map.items():
         sector   = s.get("sector", "")
         delivery = float(s.get("delivery_pct") or 0)
@@ -715,15 +810,16 @@ def run_iad(stock_map: dict, sector_rank: dict) -> dict:
         vol_50d = float(s.get("avg_vol_50d") or 0)
         vol_expanding = vol_20d > vol_50d * 1.10 if (vol_20d > 0 and vol_50d > 0) else False
 
-        if delivery < 50:                         continue
-        if vol_r < 1.2:                           continue
+        if delivery < params["delivery_min"]:                         continue
+        if vol_r < params["vol_r_min"]:                           continue
         if market_cap < MIN_MARKET_CAP:           continue
         if not above_50:                          continue
-        if consol > 20:                           continue
+        if consol > params["consol_max"]:                           continue
         if s_rank > get_sector_gate("IAD", 14):   continue
 
         score = 0.0
 
+        # Delivery scoring bands
         if delivery >= 70:                        score += 35
         elif delivery >= 62:                      score += 27
         elif delivery >= 55:                      score += 18
@@ -731,6 +827,7 @@ def run_iad(stock_map: dict, sector_rank: dict) -> dict:
         elif delivery >= 42:                      score += 5
         elif delivery >= 38:                      score += 2
 
+        # RS scoring
         if rs > 20:                              score += 22
         elif rs > 12:                            score += 17
         elif rs > 8:                             score += 13
@@ -766,6 +863,7 @@ def run_rsb(stock_map: dict, sector_rank: dict) -> dict:
     as RS leaders hold up best and recover fastest.
     """
     results = {}
+    params = get_rsb_params()
     for sym, s in stock_map.items():
         sector  = s.get("sector", "")
         rs      = float(s.get("rs_vs_nifty") or 0)
@@ -779,11 +877,11 @@ def run_rsb(stock_map: dict, sector_rank: dict) -> dict:
         market_cap = float(s.get("market_cap") or 0)
         s_rank  = sector_rank.get(sector, 99)
 
-        if rs < 4:                                continue
-        if consol > 12:                           continue
+        if rs < params["rs_vs_nifty_min"]:                                continue
+        if consol > params["consol_max"]:                           continue
         if not above_50:                          continue
         if market_cap < MIN_MARKET_CAP:           continue
-        if rsi_d < 48:                            continue
+        if rsi_d < params["daily_rsi_min"]:                            continue
         if s_rank > get_sector_gate("RSB", 12):   continue
 
         score = 0.0
@@ -860,9 +958,10 @@ def run_mom_continuation(stock_map: dict, sector_rank: dict, regime_name: str) -
         s_rank  = sector_rank.get(sector, 99)
 
         # Hard gates for EXPANSION phase detection (regime-aware where noted)
+        params = get_mom_params()
         if not (above_50 and sma200 and above_st):    continue
         if adx < adx_floor or di_plus <= di_min:      continue   # regime-aware floor
-        if rsi_d < 52 or rsi_d > 74:                 continue
+        if rsi_d < params["daily_rsi_min"] or rsi_d > params["daily_rsi_max"]:                 continue
         if rsi_w < rsi_w_floor:                       continue   # regime-aware floor
         if macd_h <= 0:                              continue
         if not (wk_hh or wk_hl):                     continue
@@ -959,12 +1058,13 @@ def run_reversal_setup(stock_map, sector_rank, regime_name):
         s_rank  = sector_rank.get(sector, 99)
 
         # ── Hard gates ──────────────────────────────────────────────────────
-        if rsi_d > 54:                           continue
-        if rsi_d < 36:                           continue
-        if rsi_m < 48:                           continue
+        params = get_rvs_params()
+        if rsi_d > params["daily_rsi_max"]:                           continue
+        if rsi_d < params["daily_rsi_min"]:                           continue
+        if rsi_m < params["monthly_rsi_min"]:                           continue
         if not sma200:                           continue
         if ret_6m < 0:                           continue
-        if dist_50 < -10:                        continue
+        if dist_50 < params["dist_sma50_min"]:                        continue
         if market_cap < MIN_MARKET_CAP:          continue
 
         # ── Regime-aware sector gate ─────────────────────────────────────
@@ -1073,7 +1173,8 @@ def run_sector_rotation(stock_map: dict, sector_rank: dict, regime_name: str) ->
         ret_1m  = float(s.get("ret_1m") or 0)
         market_cap = float(s.get("market_cap") or 0)
 
-        if rsi_d < 48 or rsi_d > 72:            continue
+        params = get_sec_params()
+        if rsi_d < params["daily_rsi_min"] or rsi_d > params["daily_rsi_max"]:            continue
         if not above_50:                         continue
         if market_cap < MIN_MARKET_CAP:          continue
         if di_plus <= di_min:                   continue
