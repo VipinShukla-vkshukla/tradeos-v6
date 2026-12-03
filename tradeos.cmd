@@ -125,6 +125,9 @@ if /i "%~1"=="server"   goto SERVER
 if /i "%~1"=="kite-login" goto KITELOGIN
 if /i "%~1"=="kite-server-url" goto KITESERVERURL
 if /i "%~1"=="vcn"      goto VCN
+if /i "%~1"=="ml-retrain" goto MLRETRAIN
+if /i "%~1"=="ml-predict" goto MLPREDICT
+if /i "%~1"=="ml-status" goto MLSTATUS
 if "%~1"==""            goto MENU
 goto START
 
@@ -186,6 +189,9 @@ echo     C   Clear old logs         delete daemon logs before a date (YYYY-MM-DD
 echo.
 echo   AI / COST
 echo     O   OpenRouter usage       free-model quota, paid spend, key cap
+echo     Z   ML retrain             retrain regime classifier with latest data
+echo     I   ML predict             run regime prediction for today
+echo     F   ML status              show model health, accuracy, last trained
 echo.
 echo   KITE LOGIN (server mode)
 echo     J   kite-login local       daily Zerodha login on THIS laptop (default)
@@ -237,6 +243,9 @@ if /i "%PICK%"=="C" set "VCNACT=clearlogs"
 if /i "%PICK%"=="W" set "VCNACT=deployc"
 if /i "%PICK%"=="Y" set "VCNACT=pushmodel"
 if /i "%PICK%"=="O" goto OPENROUTERUSAGE
+if /i "%PICK%"=="Z" goto MLRETRAIN
+if /i "%PICK%"=="I" goto MLPREDICT
+if /i "%PICK%"=="F" goto MLSTATUS
 REM The four server options SET an action rather than jumping, so they all enter
 REM through :VCN — the only place the ssh key and host are resolved. Without this
 REM line they set the variable and fall through to "not one of the choices",
@@ -743,6 +752,21 @@ goto END
 
 :EVENING
 python run_pipeline.py
+goto END
+
+:MLRETRAIN
+echo Retraining ML Regime Classifier with latest regime history...
+python -m ai.providers.ml_regime_classifier --train
+goto END
+
+:MLPREDICT
+echo Running ML Regime Prediction for today...
+python -m ai.providers.ml_regime_classifier --predict
+goto END
+
+:MLSTATUS
+echo ML Regime Classifier Status...
+python -m ai.providers.ml_regime_classifier --status
 goto END
 
 :END

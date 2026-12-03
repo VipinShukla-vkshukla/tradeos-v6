@@ -5,6 +5,7 @@ name: TradeOS Brain Scheduler
 # Wed     19:30 IST  → brain_quant_midweek      (0 14 * * 3)
 # Sat     10:00 IST  → script_scan_weekly       (30 4 * * 6)
 # Sun     19:30 IST  → brain_full_weekly        (0 14 * * 0)
+# Sun     20:30 IST  → ml_regime_retrain        (0 15 * * 0)
 # Sun     21:00 IST  → expire_proposals         (30 15 * * 0)
 # DAILY   09:00 IST  → outcomes_watch           (30 3 * * *)
 #
@@ -33,6 +34,7 @@ on:
     - cron: '0 14 * * 3'     # brain_quant_midweek
     - cron: '30 4 * * 6'     # script_scan_weekly
     - cron: '0 14 * * 0'     # brain_full_weekly
+    - cron: '0 15 * * 0'     # ml_regime_retrain
     - cron: '30 15 * * 0'    # expire_proposals
     - cron: '30 3 * * *'     # outcomes_watch — DAILY, weekends included
   workflow_dispatch:
@@ -46,6 +48,7 @@ on:
           - brain_full_weekly
           - brain_quant_midweek
           - script_scan_weekly
+          - ml_regime_retrain
           - expire_proposals
           - outcomes_watch
 
@@ -244,7 +247,53 @@ jobs:
           retention-days: 7
 
 # ═════════════════════════════════════════════════════════════════════════════
-# JOB 5 — Expire Old Proposals (Sunday 21:00 IST)
+# JOB 5 — ML Regime Classifier Retrain (Sunday 20:30 IST)
+# Runs after brain_full_weekly so it can use the latest regime_history data
+# (which brain_full_weekly may have updated via weekly_review). Retrains the
+# RandomForest regime classifier with all available labelled data, ensuring
+# the model never goes stale and learns new regimes (e.g. RISK ON, TRENDING)
+# as they appear in live market data.
+# ═════════════════════════════════════════════════════════════════════════════
+  ml_regime_retrain:
+    name: "🤖 ML Regime Retrain (Weekly)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: |
+      github.event.schedule == '0 15 * * 0' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.job == 'ml_regime_retrain')
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install scikit-learn
+
+      - name: Retrain ML regime classifier
+        env:
+          SUPABASE_URL:         ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TOTAL_CAPITAL:        ${{ secrets.TOTAL_CAPITAL }}
+          TZ: Asia/Kolkata
+        run: |
+          python -m ai.providers.ml_regime_classifier --train
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-retrain-logs-${{ github.run_id }}
+          path: backend/logs/
+          retention-days: 7
+
+# ═════════════════════════════════════════════════════════════════════════════
+# JOB 6 — Expire Old Proposals (Sunday 21:00 IST)
 # No ordering dependency — safe to run on clock time
 # ═════════════════════════════════════════════════════════════════════════════
   expire_proposals:
@@ -290,7 +339,7 @@ jobs:
           retention-days: 3
 
 # ═════════════════════════════════════════════════════════════════════════════
-# JOB 6 — Outcomes Watch (DAILY 09:00 IST, weekends included)
+# JOB 7 — Outcomes Watch (DAILY 09:00 IST, weekends included)
 # ═════════════════════════════════════════════════════════════════════════════
 # Alerts when a past trading session's intraday detections were never scored.
 #
