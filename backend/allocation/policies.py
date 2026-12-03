@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from loguru import logger
 from config import cfg_bool, cfg_float, cfg_int
+from swing.signals.engine_registry import get_engine_sizing_rules, get_engine_regime_weight, ENGINE_GROUPS, ENGINE_TO_GROUP
 
 TAKE, DEFER, DECLINE = "TAKE", "DEFER", "DECLINE"
 

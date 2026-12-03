@@ -372,6 +372,7 @@ def check_new_entry(
     product:         str = "CNC",
     vol_mult:        float = 1.0,
     size_mult:       float = 1.0,
+    engine:          str | None = None,  # NEW: engine for per-engine sizing
 ) -> ConstraintVerdict:
     """
     Admissibility + maximum size for one prospective entry.
@@ -397,6 +398,12 @@ def check_new_entry(
     Defaults to 1.0 (no scaling), reproducing today's behaviour exactly for
     any caller that does not pass it.
     """
+    # Load per-engine sizing rules if engine specified
+    engine_sizing = None
+    if engine:
+        from swing.signals.engine_registry import get_engine_sizing_rules
+        engine_sizing = get_engine_sizing_rules(engine)
+    
     C       = load_constraints(regime)
     # The docstring above states every caller of this function today is the
     # swing book, so the FALLBACK is swing's sleeve, not the pooled total. An
@@ -412,51 +419,58 @@ def check_new_entry(
         return ConstraintVerdict(False, "invalid_price", f"entry_price={entry_price}")
 
     # ── 1. Slot limit ────────────────────────────────────────────────────────
-    if summary["n_positions"] >= C["max_positions"]:
+    max_positions = engine_sizing.get("max_positions", C["max_positions"]) if engine_sizing else C["max_positions"]
+    if summary["n_positions"] >= max_positions:
         return ConstraintVerdict(
             False, "max_positions",
-            f"{summary['n_positions']}/{C['max_positions']} slots used in {regime}. "
+            f"{summary['n_positions']}/{max_positions} slots used in {regime}. "
             f"Close something before adding.")
 
     # ── 2. Industry correlation guard ────────────────────────────────────────
+    max_per_industry = engine_sizing.get("max_per_industry", C["max_per_industry"]) if engine_sizing else C["max_per_industry"]
     ind_count = summary["by_industry"].get(ind, 0)
-    if ind and ind_count >= C["max_per_industry"]:
+    if ind and ind_count >= max_per_industry:
         return ConstraintVerdict(
             False, "industry_concentration",
             f"already hold {ind_count} in industry '{industry}' "
-            f"(max {C['max_per_industry']}). Same-industry names are effectively "
+            f"(max {max_per_industry}). Same-industry names are effectively "
             f"one position held twice.",
             industry_count_after=ind_count)
 
     # ── 3. Portfolio risk budget ─────────────────────────────────────────────
-    risk_budget_total = capital * C["max_portfolio_risk_pct"] / 100.0
+    max_portfolio_risk_pct = engine_sizing.get("max_portfolio_risk_pct", C["max_portfolio_risk_pct"]) if engine_sizing else C["max_portfolio_risk_pct"]
+    risk_budget_total = capital * max_portfolio_risk_pct / 100.0
     risk_remaining    = risk_budget_total - summary["open_risk"]
     if risk_remaining <= 0:
         return ConstraintVerdict(
             False, "portfolio_risk_exhausted",
             f"open risk Rs.{summary['open_risk']:,.0f} already at the "
-            f"{C['max_portfolio_risk_pct']}% budget (Rs.{risk_budget_total:,.0f}).")
+            f"{max_portfolio_risk_pct}% budget (Rs.{risk_budget_total:,.0f}).")
 
     # ── 4. Sector capital cap ────────────────────────────────────────────────
     # Measured against capital, not against currently-deployed value: with an
     # empty book, deployed value is 0 and every sector would read as 100%.
-    sector_cap_value = capital * C["sector_cap_pct"] / 100.0
+    sector_cap_pct = engine_sizing.get("sector_cap_pct", C["sector_cap_pct"]) if engine_sizing else C["sector_cap_pct"]
+    sector_cap_value = capital * sector_cap_pct / 100.0
     sector_now       = summary["by_sector"].get(sec, 0.0)
     sector_headroom  = sector_cap_value - sector_now
     if sector_headroom <= 0:
         return ConstraintVerdict(
             False, "sector_concentration",
             f"sector '{sector}' already at Rs.{sector_now:,.0f} of the "
-            f"Rs.{sector_cap_value:,.0f} cap ({C['sector_cap_pct']}% in {regime}).",
+            f"Rs.{sector_cap_value:,.0f} cap ({sector_cap_pct}% in {regime}).",
             sector_pct_after=round(sector_now / capital * 100, 1))
 
     # ── 5. Size it ───────────────────────────────────────────────────────────
-    risk_budget_trade = capital * C["risk_pct_per_trade"] / 100.0
+    risk_pct_per_trade = engine_sizing.get("risk_pct_per_trade", C["risk_pct_per_trade"]) if engine_sizing else C["risk_pct_per_trade"]
+    max_position_pct = engine_sizing.get("max_position_pct", C["max_position_pct"]) if engine_sizing else C["max_position_pct"]
+    
+    risk_budget_trade = capital * risk_pct_per_trade / 100.0
     risk_budget_trade = min(risk_budget_trade, risk_remaining)
 
     qty_by_risk   = int(risk_budget_trade // risk_per_share) if risk_per_share > 0 else 0
     qty_by_sector = int(sector_headroom // entry_price)
-    qty_by_maxpos = int((capital * C["max_position_pct"] / 100.0) // entry_price)
+    qty_by_maxpos = int((capital * max_position_pct / 100.0) // entry_price)
     qty_by_cash   = int(available_cash // entry_price) if available_cash is not None else qty_by_maxpos
 
     qty = max(0, min(qty_by_risk, qty_by_sector, qty_by_maxpos, qty_by_cash))

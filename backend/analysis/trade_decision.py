@@ -254,12 +254,14 @@ def decide(
         # be spent this minute. On 2026-07-27 those were Rs 20,000 and Rs 5,200
         # — sizing on the former proposes positions the broker will reject.
         # Holdings are capital, but they are not purchasing power.
+        # Get engine for per-engine sizing
+        engine = row.get("strategy") or row.get("source") or "SWING"
         v = check_new_entry(
             sym, row.get("sector") or "", row.get("industry") or "",
             px, risk, open_positions or [],
             regime=regime, total_capital=total_capital,
             available_cash=available_cash, vol_mult=vol_mult,
-            size_mult=size_mult)
+            size_mult=size_mult, engine=engine)
         if v.allowed:
             qty, invested, risk_amt = v.max_qty, v.max_value, round(v.max_qty * risk, 2)
         else:

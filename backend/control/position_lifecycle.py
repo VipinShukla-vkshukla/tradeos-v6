@@ -75,6 +75,10 @@ from config import (
     is_kill_switch_active, cfg, cfg_bool, cfg_float, cfg_int,
     TOTAL_CAPITAL,
 )
+from swing.signals.engine_registry import (
+    load_intelligence, get_engine_exit_policy, get_engine_sizing_rules,
+    get_engine_lifecycle, is_engine_runnable, ENGINE_TO_GROUP,
+)
 
 
 # The exit-action vocabulary lives in control/exit_rules.py — engine.py needs
@@ -204,10 +208,15 @@ def _upsert_position(sb, row: dict, _depth: int = 0):
 _WARNED_NO_COMPOSITE_KEY = False
 
 
-def load_exit_policy() -> dict:
+def load_exit_policy(engine: str = None) -> dict:
     """
+    Load exit policy for a specific engine or the global default.
+    
+    If engine is provided, loads per-engine exit policy from ENGINE_INTELLIGENCE_v2.
+    Falls back to global defaults for any missing values.
+    
     NOTE ON trail_r (was trail_pct).
-
+    
     The trail was originally a PERCENTAGE below the high-water mark. That does
     not compose with R-based targets and rendered the trailing branch
     unreachable. Worked through: entry 100, planned stop 95 (risk 5%), so
@@ -222,16 +231,8 @@ def load_exit_policy() -> dict:
     A percentage trail also silently means "tighter for volatile stocks, looser
     for calm ones", which is backwards.
     """
-    return {
-        # REPRICED 20-Aug-2026 (F-43). The ladder above (1.5R partial, 2.0R
-        # trail, 1.0R breakeven) was calibrated for a distribution this book
-        # does not produce: median peak run across 13 closed swing trades was
-        # 0.67R, only 2 of 13 ever cleared 1.0R, and 1.5R was reached once.
-        # With 1R sitting at 5-9% of price here, a rung above where the book's
-        # own trades actually peak is not conservative, it is unreachable —
-        # which is why the give-back guard below (peaked, gave most of it
-        # back) ended up doing 100% of the profit-taking, at its own 50%
-        # setting, on 7 of 9 winners. Moved down to where the trades are.
+    # Load base global defaults
+    base_defaults = {
         "partial_book_r":    cfg_float("exit_partial_book_r",    1.0),
         "partial_book_pct":  cfg_float("exit_partial_book_pct",  50.0),
         "move_to_breakeven": cfg_bool("exit_move_to_breakeven",  True),
@@ -240,39 +241,36 @@ def load_exit_policy() -> dict:
         "target_r":          cfg_float("exit_target_r",          3.0),
         "time_stop_days":    cfg_int("exit_time_stop_days",      15),
         "time_stop_min_r":   cfg_float("exit_time_stop_min_r",   0.5),
-        # ── the four keys below exist because the ladder above was priced for
-        #    a distribution this book does not produce. See evaluate_exit. ────
         "use_setup_target":   cfg_bool("swing_use_setup_target",   True),
         "setup_target_min_r": cfg_float("swing_setup_target_min_r", 0.6),
         "breakeven_at_r":     cfg_float("exit_breakeven_at_r",     0.5),
-        # Deliberately the SAME number as stall_peak_r, so the two profit-side
-        # rules partition the space with no gap: a position whose peak never
-        # reached 0.5R is handled by the stall exit, and one whose peak cleared
-        # 0.5R is handled by the give-back guard.
         "giveback_min_r":     cfg_float("exit_giveback_min_r",     0.5),
         "giveback_pct":       cfg_float("exit_giveback_pct",       50.0),
-        # TIGHTENS ONCE A PARTIAL SHOULD ALREADY BE BANKED — F-43. Below
-        # giveback_runner_min_r this is the only thing standing between a
-        # winner and a loser, so it stays loose (50%): a trade that has not
-        # yet earned a partial should not be chopped on ordinary wobble.
-        # Past that line — matched to partial_book_r, so the two rules hand
-        # off with no gap — a partial should already be banked and the stop
-        # at breakeven, so the remaining size is risking PROFIT, not capital,
-        # and can afford to be defended harder. See evaluate_exit().
         "giveback_pct_runner":     cfg_float("exit_giveback_pct_runner",     30.0),
         "giveback_runner_min_r":   cfg_float("exit_giveback_runner_min_r",   1.0),
         "cost_buffer_pct":    cfg_float("exit_breakeven_cost_pct", 0.20),
         "stall_days":         cfg_int("exit_stall_days",           10),
         "stall_peak_r":       cfg_float("exit_stall_peak_r",       0.5),
-        # The fast arm of the same idea — see the EXIT_FASTFAIL block in
-        # evaluate_exit(). Enabled by its own switch because it is the only
-        # rule here that closes a position while the ordinary stop is still
-        # a long way off.
         "fastfail_enabled":   cfg_bool("exit_fastfail_enabled",    False),
         "fastfail_days":      cfg_int("exit_fastfail_days",        4),
         "fastfail_peak_r":    cfg_float("exit_fastfail_peak_r",    0.25),
         "fastfail_gain_r":    cfg_float("exit_fastfail_gain_r",   -0.5),
     }
+    
+    # If engine specified, load per-engine overrides from ENGINE_INTELLIGENCE
+    if engine:
+        try:
+            intelligence = load_intelligence()
+            engine_intel = intelligence.get("engines", {}).get(engine, {})
+            if engine_intel:
+                engine_policy = engine_intel.get("exit_policy", {})
+                # Merge engine-specific overrides on top of defaults
+                base_defaults.update(engine_policy)
+                logger.debug(f"Loaded per-engine exit policy for {engine}: {list(engine_policy.keys())}")
+        except Exception as e:
+            logger.warning(f"Failed to load per-engine exit policy for {engine}: {e}")
+    
+    return base_defaults
 
 
 def load_live_exit_context(sb, base_policy: dict) -> dict:
@@ -2736,7 +2734,14 @@ def manage_open_positions(sb, trade_date: str, require_live: bool = False) -> di
 
         entry    = float(pos.get("entry_price") or 0)
         held     = _sessions_held(sb, pos.get("entry_date"), trade_date)
-        decision = evaluate_exit(pos, ltp, held, policy)
+        
+        # Per-engine exit policy
+        engine = pos.get("engine") or pos.get("framework") or "SWING"
+        engine_policy = load_exit_policy(engine)
+        # Merge engine-specific policy with base policy (engine overrides take precedence)
+        merged_policy = {**policy, **load_exit_policy(engine)}
+        
+        decision = evaluate_exit(pos, ltp, held, merged_policy)
 
         # Queue for regime deterioration scale-out check
         scale_out_pending.append({"pos": pos, "ltp": ltp})
