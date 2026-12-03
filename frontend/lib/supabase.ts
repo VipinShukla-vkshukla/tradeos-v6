@@ -379,7 +379,7 @@ export const queries = {
    *  Mirrors tools/allocator_report.py's own definition, computed client-side
    *  against getAllocationMatchablePositions so the two can never drift: a
    *  TAKE with no matching position, or a DECLINE/DEFER with one, disagrees. */
-  getAllocationHistory: (sinceIso: string, limit = 2000) =>
+  getAllocationHistory: (sinceIso: string, limit = 1000) =>
     queryTable<{
       trade_date: string; symbol: string; product: string; framework: string;
       verdict: string; outcome_r: number | null; shadow: boolean;
@@ -710,7 +710,7 @@ export const queries = {
     // for it to actually lose data first).
     const [signals, closed, open] = await Promise.all([
       queryTable<{ strategy: string }>('signal_log', {
-        select: 'strategy', order: { column: 'date', ascending: false }, limit: 5000,
+        select: 'strategy', order: { column: 'date', ascending: false }, limit: 2000,
       }),
       queryTable<{ strategy: string; realized_pnl: number | null; pnl_pct: number | null; exit_date: string | null }>(
         'closed_positions', { select: 'strategy,realized_pnl,pnl_pct,exit_date', filter: { framework: 'SWING' }, order: { column: 'exit_date', ascending: false }, limit: 2000 },
@@ -1037,6 +1037,7 @@ export const queries = {
     queryTable<Lesson>('lessons', {
       filter: { ...filter, is_active: true },
       order: { column: 'created_at', ascending: false },
+      limit: 50,
     }),
 
   /**
