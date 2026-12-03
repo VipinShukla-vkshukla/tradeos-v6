@@ -658,6 +658,54 @@ def main(once: bool = False, dry: bool = False) -> None:
                 # see refresh_trend_context(). Same slow timer as everything
                 # else here; off by default (exit_live_trend_ctx).
                 engine.refresh_trend_context()
+
+                # ── Swing regime refresh (intraday live → swing cache) ───────
+                # Swing caches _current_regime from market_regime once at daemon
+                # start and never re-reads it. This refreshes it from the live
+                # intraday market context every slow-timer cycle so swing exits
+                # use today's live market conditions, not yesterday's EOD cache.
+                # Intraday's own regime logic is NOT changed — its state is only
+                # read as input here. Vocabulary mapping handles the gap between
+                # intraday's 4 states and swing's 5 states.
+                try:
+                    _mc = getattr(engine, "_last_market_ctx", None)
+                    live_intraday_regime = getattr(_mc, "state", None) if _mc else None
+                    if live_intraday_regime:
+                        # Intraday (underscore) → Swing (space) vocabulary.
+                        # Intraday CAUTION has no swing equivalent → NEUTRAL.
+                        # Swing TRENDING and RECOVERING have no intraday equivalent
+                        # → only reachable from the EOD pipeline, not here.
+                        intraday_to_swing = {
+                            "RISK_ON": "RISK ON",
+                            "NEUTRAL": "NEUTRAL",
+                            "CAUTION": "NEUTRAL",
+                            "RISK_OFF": "RISK OFF",
+                        }
+                        fresh_swing_regime = intraday_to_swing.get(
+                            str(live_intraday_regime).upper())
+                        cached_swing_regime = (
+                            (engine._policy or {}).get("_current_regime") or "NEUTRAL")
+                        if fresh_swing_regime and fresh_swing_regime != cached_swing_regime:
+                            engine._policy["_current_regime"] = fresh_swing_regime
+                            logger.info(
+                                f"  swing regime refreshed intraday — "
+                                f"{cached_swing_regime} -> {fresh_swing_regime} "
+                                f"(live market context: {live_intraday_regime})")
+                            # Mirror live swing regime to Supabase so the
+                            # dashboard badge reflects the live value, not the
+                            # EOD cache — same pattern as
+                            # intraday_market_regime for the intraday badge.
+                            try:
+                                sb.table("system_config").upsert({
+                                    "key": "swing_market_regime",
+                                    "value": fresh_swing_regime,
+                                    "updated_at": datetime.now(IST).isoformat(),
+                                }).execute()
+                            except Exception:
+                                pass
+                except Exception as e:
+                    logger.debug(f"  swing intraday regime refresh skipped: {e}")
+
                 # Yesterday's runway-refused shorts that gapped down again —
                 # see requeue_runway_refused_shorts(). Self-gated to run once,
                 # only in the OPENING phase; off by default.

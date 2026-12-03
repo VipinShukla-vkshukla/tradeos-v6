@@ -37,11 +37,34 @@ export default function Dashboard() {
   // 60s timer to also read the daemon's mirrored regime state.
   const { intradayRegime, intradayLive } = useIntradayRegime();
 
+  // Swing regime is mirrored live to system_config['swing_market_regime'] by
+  // the daemon (same pattern as intraday_market_regime). Poll that first so
+  // the badge reflects live intraday market conditions, falling back to the
+  // EOD market_regime table when the daemon hasn't written a live value yet.
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
-    queries.getMarketRegime().then(({ data }) => {
-      if (data?.[0]) setRegime((data[0].computed_regime ?? data[0].regime) as RegimeState);
-    });
+    let cancelled = false;
+
+    const check = async () => {
+      try {
+        const { data } = await queries.getSystemConfig(['swing_market_regime']);
+        const row = data?.find((r) => r.key === 'swing_market_regime');
+        if (!cancelled && row?.value) {
+          setRegime(row.value as RegimeState);
+          return;
+        }
+        // Fallback to EOD market_regime table when live mirror is absent.
+        const { data: regimeData } = await queries.getMarketRegime();
+        if (cancelled || !regimeData?.[0]) return;
+        setRegime((regimeData[0].computed_regime ?? regimeData[0].regime) as RegimeState);
+      } catch {
+        // swallow — next poll will retry
+      }
+    };
+
+    void check();
+    const t = setInterval(() => void check(), 60_000);
+    return () => { cancelled = true; clearInterval(t); };
   }, []);
 
   useEffect(() => {
