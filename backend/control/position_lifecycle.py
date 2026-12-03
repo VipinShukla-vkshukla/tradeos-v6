@@ -1352,6 +1352,218 @@ def evaluate_scale_out(pos: dict, ltp: float, regime: str = "NEUTRAL",
         "book_qty": so["scale_out_qty"],
     }
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SWING REGIME SCALE-OUT CHECKER (Evening Pipeline Integration)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, float],
+                                  trade_date: str) -> list[dict]:
+    """
+    Check all open swing positions for regime deterioration scale-out.
+    
+    Uses market_regime.computed_regime (ML regime) and regime history for MTF check.
+    Returns list of scale-out actions to execute.
+    
+    Paper/Live parity: same logic, different execution path.
+    """
+    if not cfg_bool("scale_out_regime_deterioration", True):
+        return []
+    
+    # Fetch current regime from market_regime (computed_regime = ML regime)
+    regime_row = (sb.table("market_regime")
+                    .select("computed_regime,regime")
+                    .order("date", desc=True).limit(1).execute().data)
+    if not regime_row:
+        logger.warning("  No market_regime row found — skipping scale-out check")
+        return []
+    
+    # Use computed_regime (ML) as primary, fallback to manual regime
+    current_regime = (regime_row[0].get("computed_regime") 
+                      or regime_row[0].get("regime") 
+                      or "NEUTRAL")
+    
+    # Fetch regime history for MTF (weekly RISK OFF check)
+    regime_history = (sb.table("market_regime")
+                        .select("computed_regime,regime")
+                        .lt("date", trade_date)
+                        .order("date", desc=True).limit(10).execute().data) or []
+    
+    scale_out_actions = []
+    
+    for pos in positions:
+        sym = pos.get("symbol")
+        if not sym or sym not in prices:
+            continue
+        
+        ltp = prices[sym]
+        
+        # Evaluate scale-out
+        result = evaluate_scale_out(
+            pos=pos,
+            ltp=ltp,
+            regime=current_regime,
+            regime_history=regime_history,
+        )
+        
+        if result.get("action") == "SCALE_OUT":
+            # Add execution context
+            result["symbol"] = sym
+            result["ltp"] = ltp
+            result["regime"] = current_regime
+            scale_out_actions.append(result)
+            logger.info(f"  SCALE_OUT triggered: {sym} — {result['detail']} (regime={current_regime})")
+    
+    return scale_out_actions
+
+
+def execute_scale_out_actions(sb, actions: list[dict], trade_date: str, dry_run: bool = True) -> list[dict]:
+    """
+    Execute scale-out actions.
+    
+    Paper mode (dry_run or paper trading): Update open_positions in DB + paper_broker
+    Live mode: Place order via order_manager.place() (exits have priority in preflight)
+    
+    Returns execution results.
+    """
+    from config import DRY_RUN
+    from execution.gates import trading_mode, auto_exit_enabled
+    
+    is_live = (trading_mode("SWING") == "LIVE" 
+               and auto_exit_enabled("SWING") 
+               and not DRY_RUN 
+               and not dry_run)
+    
+    results = []
+    
+    for action in actions:
+        sym = action["symbol"]
+        qty = action["book_qty"]
+        new_sl = action.get("new_sl")
+        reason = action.get("reason", "regime deterioration")
+        detail = action.get("detail", "")
+        ltp = action.get("ltp", 0)
+        
+        try:
+            # Fetch current position state
+            pos_rows = (sb.table("open_positions")
+                          .select("*")
+                          .eq("symbol", sym)
+                          .eq("framework", "SWING")
+                          .eq("status", "ACTIVE")
+                          .execute().data)
+            
+            if not pos_rows:
+                results.append({"symbol": sym, "status": "NOT_FOUND", "error": "Position not found"})
+                continue
+            
+            pos = pos_rows[0]
+            current_qty = int(pos.get("current_qty") or pos.get("actual_qty") or 0)
+            
+            if qty > current_qty:
+                qty = current_qty  # Cap at current holding
+            
+            new_qty = current_qty - qty
+            
+            # Calculate limit price for exit (same logic as position_lifecycle manage)
+            from execution.exit_orders import exit_limit_price, atr_pct_for
+            limit_price = exit_limit_price(float(ltp), atr_pct_for(sb, sym))
+            
+            if is_live:
+                # Live: Place order via order_manager (exits have priority in preflight)
+                from execution.order_manager import OrderRequest, place
+                
+                req = OrderRequest(
+                    symbol=sym,
+                    side="SELL",
+                    quantity=qty,
+                    order_type="LIMIT",
+                    price=limit_price,
+                    reason=f"SCALE_OUT: {reason} — {detail}",
+                )
+                
+                order_result = place(req, sb, framework="SWING")
+                
+                if order_result.ok:
+                    # Update position in DB (order placed, will be reconciled by Kite)
+                    update_data = {
+                        "last_reconciled_at": datetime.now(IST).isoformat(),
+                    }
+                    if new_sl:
+                        update_data["active_sl"] = new_sl
+                    
+                    sb.table("open_positions").update(update_data).eq("id", pos["id"]).execute()
+                    
+                    results.append({
+                        "symbol": sym,
+                        "status": "LIVE_PLACED",
+                        "qty": qty,
+                        "order_id": order_result.order_id,
+                        "limit_price": limit_price,
+                        "new_sl": new_sl,
+                        "reason": reason,
+                    })
+                    
+                    logger.success(f"  LIVE SCALE_OUT: {sym} -{qty} @ {limit_price:.2f} (order_id: {order_result.order_id})")
+                else:
+                    # Order blocked/failed - still update stop if provided, but position stays
+                    if new_sl:
+                        sb.table("open_positions").update({
+                            "active_sl": new_sl,
+                            "last_reconciled_at": datetime.now(IST).isoformat(),
+                        }).eq("id", pos["id"]).execute()
+                    
+                    results.append({
+                        "symbol": sym,
+                        "status": "LIVE_BLOCKED",
+                        "qty": qty,
+                        "error": order_result.message,
+                        "blocked_by": order_result.blocked_by,
+                        "new_sl": new_sl,
+                        "reason": reason,
+                    })
+                    
+                    logger.warning(f"  LIVE SCALE_OUT BLOCKED: {sym} - {order_result.message} [{order_result.blocked_by}]")
+            else:
+                # Paper: Update DB directly + paper_broker
+                update_data = {
+                    "current_qty": new_qty,
+                    "partial_booked_qty": int(pos.get("partial_booked_qty") or 0) + qty,
+                    "last_reconciled_at": datetime.now(IST).isoformat(),
+                }
+                
+                if new_qty <= 0:
+                    update_data["status"] = "CLOSED"
+                    update_data["exit_date"] = trade_date
+                    update_data["exit_price"] = ltp
+                    update_data["exit_signal"] = f"SCALE_OUT: {reason}"
+                
+                if new_sl:
+                    update_data["active_sl"] = new_sl
+                
+                sb.table("open_positions").update(update_data).eq("id", pos["id"]).execute()
+                
+                # Also update paper broker
+                from execution.paper_broker import paper_broker
+                paper_broker.close_partial(sym, qty, ltp, f"SCALE_OUT: {reason}")
+                
+                results.append({
+                    "symbol": sym,
+                    "status": "PAPER_OK",
+                    "qty": qty,
+                    "remaining_qty": new_qty,
+                    "new_sl": new_sl,
+                    "reason": reason,
+                })
+                
+                logger.success(f"  PAPER SCALE_OUT: {sym} -{qty} @ {ltp:.2f} (remaining: {new_qty})")
+        
+        except Exception as e:
+            logger.error(f"  Scale-out execution failed for {sym}: {e}")
+            results.append({"symbol": sym, "status": "ERROR", "error": str(e)})
+    
+    return results
+
 # ─────────────────────────────────────────────────────────────────────────────
 # SIGNAL ATTRIBUTION
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2514,6 +2726,8 @@ def manage_open_positions(sb, trade_date: str, require_live: bool = False) -> di
             return {"status": "no_prices", "managed": 0, "actions": []}
 
     actions = []
+    # Collect for regime scale-out check (batch after main loop)
+    scale_out_pending = []
     for pos in rows:
         sym = pos["symbol"]
         ltp = prices.get(sym)
@@ -2523,6 +2737,9 @@ def manage_open_positions(sb, trade_date: str, require_live: bool = False) -> di
         entry    = float(pos.get("entry_price") or 0)
         held     = _sessions_held(sb, pos.get("entry_date"), trade_date)
         decision = evaluate_exit(pos, ltp, held, policy)
+
+        # Queue for regime deterioration scale-out check
+        scale_out_pending.append({"pos": pos, "ltp": ltp})
 
         # Live metrics, refreshed every run
         hwm      = max(float(pos.get("high_water_mark") or entry), ltp)
@@ -2645,7 +2862,35 @@ def manage_open_positions(sb, trade_date: str, require_live: bool = False) -> di
         else:
             logger.debug(f"  HOLD          {sym:<12} {decision['detail']}")
 
-    return {"status": "ok", "managed": len(rows), "actions": actions}
+    # ── Regime deterioration scale-out (after main exit evaluation) ──────────
+    scale_out_results = []
+    if scale_out_pending:
+        scale_out_positions = [p["pos"] for p in scale_out_pending]
+        scale_out_prices = {p["pos"]["symbol"]: p["ltp"] for p in scale_out_pending}
+        
+        scale_out_actions = check_swing_regime_scale_outs(
+            sb, scale_out_positions, scale_out_prices, trade_date
+        )
+        
+        if scale_out_actions:
+            # Execute (paper or live)
+            exec_results = execute_scale_out_actions(sb, scale_out_actions, trade_date, dry_run=DRY_RUN)
+            scale_out_results.extend(exec_results)
+            
+            # Add to actions list for alerting
+            for ex in exec_results:
+                if ex.get("status") in ("PAPER_OK", "LIVE_QUEUED"):
+                    actions.append({
+                        "symbol": ex["symbol"],
+                        "action": "SCALE_OUT",
+                        "reason": ex.get("reason", "regime deterioration"),
+                        "detail": f"Regime scale-out: {ex.get('reason')} -{ex.get('qty')} @ {ex.get('ltp', 0):.2f} (remain: {ex.get('remaining_qty', 0)})",
+                        "ltp": ex.get("ltp", 0),
+                        "r": None,
+                    })
+                    logger.info(f"  SCALE_OUT     {ex['symbol']:<12} {ex.get('reason')} -{ex.get('qty')} @ {ex.get('ltp', 0):.2f}")
+
+    return {"status": "ok", "managed": len(rows), "actions": actions, "scale_outs": scale_out_results}
 
 
 def _rehydrate_notifier_memory(notifier, sb, symbols: list[str]) -> None:
