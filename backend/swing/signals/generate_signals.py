@@ -349,12 +349,18 @@ def resolve_last_trading_day(sb, reference_date: str, max_lookback: int = 10) ->
 
         probe = (
             sb.table("stock_data_daily")
-              .select("date")
+              .select("date,value_cr,delivery_pct")
               .eq("date", date_str)
               .limit(1)
               .execute().data
         )
         if probe:
+            row = probe[0]
+            # If bhavcopy fields are NULL/0, ingest_bhavcopy hasn't run yet
+            if row.get("value_cr") is None or row.get("delivery_pct") is None:
+                logger.debug(f"  {date_str} — stock_data_daily rows exist but bhavcopy fields empty (ingest_bhavcopy not run?) — stepping back")
+                candidate -= _td(days=1)
+                continue
             if date_str != reference_date:
                 logger.info(f"  Trading day resolved: {reference_date} → {date_str}")
             else:
