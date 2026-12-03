@@ -461,12 +461,17 @@ def evaluate_auto_apply_gates(backtest: BacktestResult,
     gates = {
         "min_trades_train": backtest.train_trades >= gates_config.get("min_trades_train", 30),
         "min_trades_val": backtest.val_trades >= gates_config.get("min_trades_val", 15),
+        "min_trades_holdout": backtest.holdout_trades >= gates_config.get("min_trades_holdout", 10),
         "net_r_improvement": backtest.net_r_val >= gates_config.get("min_net_r_improvement", 0.15),
         "holdout_confirm": (not gates_config.get("holdout_confirm", True)) or (backtest.net_r_holdout > 0),
         "max_dd_val": backtest.max_dd_val <= gates_config.get("max_dd_val", 4.0),
+        "max_dd_holdout": backtest.max_dd_holdout <= gates_config.get("max_dd_holdout", 5.0),
         "group_coherence": group_coherence.get("coherent", True),
         "regime_coverage": True,  # Would check regime_coverage_min
         "cost_aware": True,  # Already using net_r
+        "stress_all_passed": all(s.passed for s in stress_results) if stress_results else True,
+        "min_win_rate_val": backtest.win_rate_val >= gates_config.get("min_win_rate_val", 40),
+        "max_longest_streak": (backtest.longest_streak or 0) <= gates_config.get("max_longest_streak", 8),
     }
     
     all_passed = all(gates.values())
@@ -483,6 +488,8 @@ def evaluate_auto_apply_gates(backtest: BacktestResult,
             "max_dd_holdout": backtest.max_dd_holdout,
             "val_trades": backtest.val_trades,
             "holdout_trades": backtest.holdout_trades,
+            "win_rate_val": backtest.win_rate_val,
+            "longest_streak": backtest.longest_streak,
             "stress_all_passed": all(s.passed for s in stress_results) if stress_results else True,
         }
     }

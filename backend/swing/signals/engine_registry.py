@@ -374,6 +374,7 @@ def build_default_engine_intelligence() -> dict:
                 "objectives": ["net_r", "max_dd", "win_rate", "capture_ratio"],
                 "constraints": {"max_dd": 4.0, "min_net_r_improvement": 0.15},
                 "stress_scenarios": ["2020_crash", "2022_bear", "vix_40", "fii_heavy_sell"],
+                "n_trials_per_engine": 100,
             },
             "drift_thresholds": {
                 "cusum_win_rate": 0.15,
@@ -385,12 +386,17 @@ def build_default_engine_intelligence() -> dict:
             "auto_apply_gates": {
                 "min_trades_train": 30,
                 "min_trades_val": 15,
+                "min_trades_holdout": 10,
                 "min_net_r_improvement": 0.15,
                 "holdout_confirm": True,
                 "max_dd_val": 4.0,
+                "max_dd_holdout": 5.0,
                 "group_coherence": True,
                 "regime_coverage_min": 3,
                 "cost_aware": True,
+                "stress_all_passed": True,
+                "min_win_rate_val": 40,
+                "max_longest_streak": 8,
             },
         }
     }

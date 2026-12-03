@@ -22,7 +22,7 @@ from dataclasses import dataclass, asdict
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg, today_ist, IST
+from config import get_supabase, cfg, today_ist, IST, cfg_bool
 from swing.signals.engine_registry import (
     load_intelligence, save_intelligence, get_engine_intelligence,
     ENGINE_GROUPS, ENGINE_TO_GROUP,
@@ -317,6 +317,11 @@ def run_coordinator_cycle() -> dict:
     6. Write ai_context
     7. Send Telegram alert
     """
+    # KILL SWITCH — master control for entire Engine Intelligence System
+    if not cfg_bool("engine_intelligence_enabled", True):
+        logger.info("Engine Intelligence System DISABLED via config (engine_intelligence_enabled=false)")
+        return {"status": "disabled", "reason": "engine_intelligence_enabled=false"}
+    
     logger.info("=" * 60)
     logger.info("ENGINE COORDINATOR CYCLE STARTED")
     logger.info("=" * 60)
