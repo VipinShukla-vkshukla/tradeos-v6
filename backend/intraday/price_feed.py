@@ -85,6 +85,10 @@ class PriceFeed:
         # without a redundant set_mode() call every slow tick.
         self._depth: dict[str, dict] = {}
         self._depth_symbols: set[str] = set()
+        # WebSocket reconnection state
+        self._ws_reconnect_attempts: int = 0
+        self._ws_last_reconnect_at: datetime | None = None
+        self._ws_reconnect_timer: threading.Timer | None = None
 
     # ── read side ───────────────────────────────────────────────────────────
     def get(self, symbol: str) -> float | None:
@@ -396,6 +400,8 @@ class PriceFeed:
                 self.last_ws_event = "connected"
                 self.last_ws_connected_at = datetime.now(IST)
                 self.last_ws_error = None
+                # Reset reconnection backoff state on successful connection
+                self._reset_reconnect_state()
                 logger.success(f"  price_feed: websocket connected, "
                                f"{len(self._token_to_symbol)} symbols, mode={self.mode}")
 
@@ -403,6 +409,8 @@ class PriceFeed:
                 self._connected = False
                 self.last_ws_event = f"closed:{code}"
                 logger.warning(f"  price_feed: websocket closed ({code}: {reason})")
+                # Schedule immediate reconnection with exponential backoff
+                self._schedule_reconnect()
 
             def on_error(ws, code, reason):
                 self._connected = False
@@ -410,6 +418,8 @@ class PriceFeed:
                 self.last_ws_error_at = datetime.now(IST)
                 self.last_ws_event = "error"
                 logger.warning(f"  price_feed: websocket error ({code}: {reason})")
+                # Schedule reconnection on error as well
+                self._schedule_reconnect()
 
             ticker.on_ticks = on_ticks
             ticker.on_connect = on_connect
@@ -431,7 +441,63 @@ class PriceFeed:
                 self._ticker.close()
         except Exception:
             pass
+        # Cancel any pending reconnection timer
+        if self._ws_reconnect_timer:
+            self._ws_reconnect_timer.cancel()
+            self._ws_reconnect_timer = None
         self._connected = False
+
+    # ── websocket reconnection ───────────────────────────────────────────────
+    def _schedule_reconnect(self) -> None:
+        """Schedule a websocket reconnection attempt with exponential backoff."""
+        if self._ws_reconnect_timer:
+            self._ws_reconnect_timer.cancel()
+
+        # Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
+        base_delay = 5
+        max_delay = 60
+        delay = min(base_delay * (2 ** self._ws_reconnect_attempts), max_delay)
+
+        self._ws_last_reconnect_at = datetime.now(IST)
+        logger.info(f"  price_feed: scheduling websocket reconnect in {delay}s "
+                    f"(attempt {self._ws_reconnect_attempts + 1})")
+
+        self._ws_reconnect_timer = threading.Timer(delay, self._attempt_reconnect)
+        self._ws_reconnect_timer.daemon = True
+        self._ws_reconnect_timer.start()
+
+    def _attempt_reconnect(self) -> None:
+        """Attempt to reconnect the websocket. Called by timer."""
+        self._ws_reconnect_timer = None
+        self._ws_reconnect_attempts += 1
+
+        # Cap attempts to avoid infinite looping; run.py also retries on slow timer
+        if self._ws_reconnect_attempts > 10:
+            logger.warning(f"  price_feed: max reconnection attempts reached "
+                           f"({self._ws_reconnect_attempts}), giving up until slow timer")
+            return
+
+        try:
+            from kite import kite_client
+            kite = kite_client.get_kite()
+            if kite and self.start_websocket():
+                logger.success("  price_feed: websocket reconnected successfully")
+                self._ws_reconnect_attempts = 0  # Reset on success
+                return
+            else:
+                logger.warning("  price_feed: reconnection failed (no Kite session or start failed)")
+        except Exception as e:
+            logger.warning(f"  price_feed: reconnection attempt failed: {e}")
+
+        # Schedule next attempt
+        self._schedule_reconnect()
+
+    def _reset_reconnect_state(self) -> None:
+        """Call when websocket connects successfully to reset backoff state."""
+        self._ws_reconnect_attempts = 0
+        if self._ws_reconnect_timer:
+            self._ws_reconnect_timer.cancel()
+            self._ws_reconnect_timer = None
 
     # ── fallback ────────────────────────────────────────────────────────────
     def poll_once(self) -> int:

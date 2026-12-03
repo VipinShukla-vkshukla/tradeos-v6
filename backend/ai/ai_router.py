@@ -62,15 +62,40 @@ def _daily_quota_reset(e: Exception) -> float | None:
     If `e` is OpenRouter's daily free-quota exhaustion (429) or a billing
     block (402), return the epoch second until which this model should be
     skipped. Otherwise None (transient errors stay retryable).
+
+    Distinguishes:
+    - Daily quota exhaustion (free_tier_daily, free-models-per-day) -> hours
+    - TPM rate limits (tpm_rate_limit_exceeded) -> short backoff (10 min)
+    - Other 429s with reset timestamp -> use that timestamp
     """
     low = f"{e}".lower()
-    if "free-models-per-day" in low or "free_tier_daily" in low or ("429" in low and "rate limit" in low):
+
+    # Daily free quota exhausted — lasts until midnight IST / daily reset
+    if "free-models-per-day" in low or "free_tier_daily" in low:
         m = re.search(r"x-ratelimit-reset['\"]?\s*:\s*['\"]?(\d{13})", low)
         if m:
             return int(m.group(1)) / 1000
-        return time.time() + 6 * 3600   # no reset timestamp in the error — assume it lasts hours
+        return time.time() + 6 * 3600   # no reset timestamp — assume hours
+
+    # TPM (tokens per minute) rate limit from upstream provider — short backoff
+    # Error contains: "tpm_rate_limit_exceeded", "upstream_provider_shared_pool"
+    if "tpm_rate_limit_exceeded" in low or ("429" in low and "upstream_provider" in low):
+        m = re.search(r"x-ratelimit-reset['\"]?\s*:\s*['\"]?(\d{13})", low)
+        if m:
+            return int(m.group(1)) / 1000
+        return time.time() + 10 * 60    # 10 minutes — TPM limits reset quickly
+
+    # Generic 429 with rate limit but no daily/TPM markers — assume transient
+    if "429" in low and "rate limit" in low:
+        m = re.search(r"x-ratelimit-reset['\"]?\s*:\s*['\"]?(\d{13})", low)
+        if m:
+            return int(m.group(1)) / 1000
+        return time.time() + 5 * 60     # 5 minutes — conservative short backoff
+
+    # Billing / credit exhaustion — effectively for the day
     if "402" in low and ("payment" in low or "credit" in low or "insufficient" in low):
-        return time.time() + 24 * 3600  # billing block — effectively for the day
+        return time.time() + 24 * 3600
+
     return None
 
 
