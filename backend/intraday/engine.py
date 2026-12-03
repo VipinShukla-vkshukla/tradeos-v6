@@ -551,9 +551,14 @@ class IntradayEngine:
         # filter — order_manager._today_totals() filters client-side, so
         # "SWING" and "INTRADAY" callers would hit the identical query
         # anyway): measured live, 21,214 of one session's 187,801 total API
-        # requests were this one query, repeated per candidate rather than
+        # requests were this query, repeated per candidate rather than
         # once per cycle.
         self._today_totals_cache: dict[str, tuple[int, float, float]] = {}
+        
+        # ── Drift Sentinel tracking ────────────────────────────────────────
+        # Cycle counter for periodic drift sentinel checks (every 60 cycles = 15min)
+        self._drift_sentinel_cycle: int = 0
+        self._drift_sentinel_interval: int = 60  # 60 cycles * 15s = 15 minutes
 
     def _today_totals_cached(self, framework: str = "SWING") -> tuple[int, float, float]:
         """
@@ -7041,6 +7046,20 @@ class IntradayEngine:
             from execution import gtt_manager
             gtt_result = gtt_manager.sync(self.positions, prices, self.notifier)
 
+        # ── Drift Sentinel (every N cycles) ──────────────────────────────────
+        self._drift_sentinel_cycle += 1
+        drift_actions = 0
+        if (self._drift_sentinel_cycle % self._drift_sentinel_interval) == 0:
+            if cfg_bool("engine_intelligence_enabled", True) and cfg_bool("drift_sentinel_enabled", False):
+                try:
+                    from swing.brain.drift_sentinel import run_drift_check_cycle
+                    drift_result = run_drift_check_cycle()
+                    drift_actions = drift_result.get("actions", 0)
+                    if drift_result.get("alerts", 0) > 0:
+                        logger.info(f"  Drift Sentinel: {drift_result['alerts']} alerts, {drift_actions} actions")
+                except Exception as e:
+                    logger.debug(f"  Drift Sentinel skipped: {e}")
+
         return {
             "positions": len(self.positions),
             "candidates": len(self.candidates),
@@ -7056,4 +7075,5 @@ class IntradayEngine:
             "intraday_setups": len(setups),
             "gtt": gtt_result,
             "phase": autonomy_phase(),
+            "drift_actions": drift_actions,
         }
