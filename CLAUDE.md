@@ -473,3 +473,118 @@ Never imitate personalities.
 Never speculate about unpublished methods.
 
 Always convert discretionary ideas into measurable algorithmic rules before recommending implementation.
+
+## Engine Intelligence System v2 (NEW)
+
+### Overview
+Single autonomous intelligence layer managing all 20 engines (9 swing + 11 intraday) with:
+- Per-engine exit policies, sizing rules, regime weights, entry params
+- Autonomous weekly optimization (walk-forward 6/3/3, Bayesian opt)
+- Continuous drift monitoring (CUSUM, KS, PSI, correlation, MFE decay)
+- Automatic rollback on edge decay
+- Master kill switch: `engine_intelligence_enabled` in system_config
+
+### Core Components
+
+| Module | Purpose |
+|--------|---------|
+| `swing/signals/engine_registry.py` | `ENGINE_INTELLIGENCE_v2` schema, 20 engines, param spaces, regime map |
+| `swing/signals/engine_params.py` | Single access layer for all engine params (replaces hardcoded/cfg) |
+| `swing/brain/engine_optimizer.py` | Optimizer Agent: walk-forward, Bayesian opt, stress tests |
+| `swing/brain/engine_coordinator.py` | Coordinator Agent: auto-applies if ALL gates pass |
+| `swing/brain/drift_sentinel.py` | Drift Sentinel: 15-min CUSUM/KS/PSI/correlation/MFE decay |
+| `swing/brain/research_agent.py` | Research Agent: monthly post-mortems, hypothesis generation |
+| `swing/brain/data_quality.py` | Pre-optimization gates (completeness, outcomes, regime coverage) |
+| `swing/brain/portfolio_constraints.py` | Engine-aware constraints (engine/group limits, correlation) |
+| `swing/brain/engine_groups.py` | Group definitions, collective performance, allocation |
+| `swing/brain/observability.py` | Telegram alerts, ai_context, audit trail |
+| `swing/brain/engine_coordinator.py` | Drift sentinel integration (every 15min) |
+
+### Key Config Keys (system_config)
+| Key | Default | Description |
+|-----|---------|-------------|
+| `engine_intelligence_enabled` | `true` | Master kill switch |
+| `drift_sentinel_enabled` | `false` | Drift Sentinel (15-min) |
+| `engine_intelligence_v2` | `{}` | Full JSON config (auto-populated) |
+
+### Engine Intelligence Schema (engine_intelligence_v2)
+```json
+{
+  "engines": {
+    "ORB": {
+      "lifecycle": "ACTIVE",
+      "regime_weights": {"TRENDING": 1.3, "RISK_ON": 1.1, ...},
+      "entry_params": {"gap_min_pct": {"value": 0.7, "bounds": [0.3, 2.0]}},
+      "exit_policy": {"trail_r": 1.5, "target_r": 2.0, ...},
+      "sizing_rules": {"max_position_pct": 5.0, "risk_pct_per_trade": 0.8},
+      "performance": {"net_r_30d": 0.0, "win_rate_30d": 0.0, ...}
+    }
+  },
+  "groups": {...},
+  "regime_map": {...},
+  "meta": {
+    "optimizer_config": {"n_trials_per_engine": 100, ...},
+    "auto_apply_gates": {...},
+    "drift_thresholds": {...}
+  }
+}
+```
+
+### Accessing from Code
+```python
+from swing.signals.engine_registry import (
+    load_intelligence, get_engine_param, get_engine_exit_policy,
+    get_engine_sizing_rules, get_engine_regime_weight,
+    get_engine_lifecycle, is_engine_runnable, ENGINE_PARAM_SPACES,
+)
+
+# Get single param
+gap_min = get_engine_param("ORB", "gap_min_pct", 0.5)
+
+# Get full exit policy
+exit_policy = get_engine_exit_policy("ORB")
+
+# Get sizing rules
+sizing = get_engine_sizing_rules("ORB")
+
+# Get regime weight
+weight = get_engine_regime_weight("ORB", "RISK_ON")
+
+# Check if runnable
+if is_engine_runnable("ORB"):
+    pass  # ACTIVE only
+```
+
+### Auto-Apply Gates (Configurable in `engine_intelligence_v2.meta.optimizer_config.auto_apply_gates`)
+| Gate | Default | Purpose |
+|------|---------|---------|
+| `min_trades_train` | 30 | Statistical significance |
+| `min_trades_val` | 15 | Validation sample |
+| `min_trades_holdout` | 10 | Holdout confirmation |
+| `min_net_r_improvement` | 0.15 | Meaningful edge |
+| `holdout_confirm` | true | Holdout net R > 0 |
+| `max_dd_val` | 4.0 | Validation DD cap |
+| `max_dd_holdout` | 5.0 | Holdout DD cap |
+| `group_coherence` | true | Engine group alignment |
+| `stress_all_passed` | true | All 4 stress scenarios pass |
+| `min_win_rate_val` | 40 | Minimum validation win rate |
+| `max_longest_streak` | 8 | Max consecutive losses |
+
+### Rollback
+```bash
+# One-click rollback
+python -m tools.rollback_engine_intelligence --to-previous
+python -m tools.rollback_engine_intelligence --engine ORB --to-previous
+python -m tools.rollback_engine_intelligence --to-version 2026-12-03
+python -m tools.rollback_engine_intelligence --list-history --engine ORB
+python -m tools.rollback_engine_intelligence --diff 2026-12-03 2026-12-04 --engine ORB
+```
+
+### Kill Switch
+```sql
+-- DISABLE entire system instantly
+UPDATE system_config SET value='false' WHERE key='engine_intelligence_enabled';
+
+-- ENABLE
+UPDATE system_config SET value='true' WHERE key='engine_intelligence_enabled';
+```
