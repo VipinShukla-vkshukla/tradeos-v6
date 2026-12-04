@@ -428,7 +428,6 @@ class DataLineageTracker:
             symbol=decision.get('symbol'),
             decision_id=decision.get('decision_id'),
             confidence=decision.get('confidence'),
-            event_type=EventType.DECISION_MADE
         )
         ObservabilityManager.get_instance().log(entry)
 

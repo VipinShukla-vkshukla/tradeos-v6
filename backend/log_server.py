@@ -226,6 +226,10 @@ def read_logs(
                                 if count >= limit:
                                     break
                     
+                    except Exception:
+                        # Ignore file read errors
+                        pass
+                    
                     if count >= limit:
                         break
             if count >= limit:

@@ -338,7 +338,7 @@ class LocalLogWriter:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "latency_ms": latency_ms,
-        )
+        }
         self.log(entry)
     
     def log_error(self, trace_id: str, error: Exception, inputs: dict = None):
