@@ -68,13 +68,29 @@ def test_advice_writes_verdict_and_source():
 
 def test_no_advice_writes_null_not_a_missing_key():
     """Absent must be a recorded None, not an omitted key -- the same rule
-    ATR/regime_at_detection instrumentation already follows."""
+    ATR/regime_at_detection instrumentation already follows.
+    
+    With Option A (only TAKEN to Supabase), this tests TAKEN verdict with no advice.
+    """
     sb = _RecordingSB()
     eng = _engine(sb)
-    eng._record_setup(_FakeSetup(), "PRIME", 0.0, "BLOCKED_STRUCTURE", 0)
+    # Use TAKEN verdict (only verdict that writes to Supabase under Option A)
+    eng._record_setup(_FakeSetup(), "PRIME", 0.0, "TAKEN", 0)
     row = sb.inserted[0]
     assert "ai_verdict" in row and row["ai_verdict"] is None
     assert "ai_source" in row and row["ai_source"] is None
+
+
+def test_blocked_verdicts_do_not_write_to_supabase():
+    """Option A: blocked verdicts (BLOCKED_STRUCTURE, VETOED_AI, etc.)
+    are logged locally in JSONL but NOT written to Supabase."""
+    sb = _RecordingSB()
+    eng = _engine(sb)
+    eng._record_setup(_FakeSetup(), "PRIME", 0.0, "BLOCKED_STRUCTURE", 0)
+    eng._record_setup(_FakeSetup(), "PRIME", 0.0, "VETOED_AI", 0)
+    eng._record_setup(_FakeSetup(), "PRIME", 0.0, "BELOW_CONVICTION", 0)
+    # No rows should be inserted for blocked verdicts
+    assert len(sb.inserted) == 0
 
 
 def test_prior_only_advice_is_distinguishable_from_a_real_ai_call():

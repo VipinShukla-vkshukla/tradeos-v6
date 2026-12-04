@@ -6804,53 +6804,94 @@ class IntradayEngine:
         # Falls back to the engine's own name when no family is set, so a
         # detection from before this change reads exactly as it did.
         family = s.meta.get("family") or s.strategy
+        # Local JSONL audit log — EVERY verdict (TAKEN + blocked) survives
+        # daemon restarts and is visible in /logs/intraday_setups.jsonl.
+        # Supabase only gets TAKEN (Option A: reduce ingestion ~80%).
         try:
-            self.sb.table("intraday_setups").insert({
+            detected_at = datetime.now(IST).isoformat()
+            audit = {
+                "ts": detected_at,
                 "trade_date": today_ist().isoformat(),
-                "symbol": s.symbol, "strategy": family, "phase": phase,
-                "direction": s.direction, "entry": s.entry, "stop": s.stop,
-                "target": s.target, "risk_pct": round(s.risk_pct, 3),
-                "reward_pct": round(s.reward_pct, 3), "rr": round(s.rr, 2),
-                "confidence": s.confidence, "rationale": s.rationale,
-                "invalidation": s.invalidation, "cost_pct": cost_pct,
+                "symbol": s.symbol,
+                "strategy": family,
+                "phase": phase,
+                "direction": s.direction,
+                "entry": s.entry, "stop": s.stop, "target": s.target,
+                "risk_pct": round(s.risk_pct, 3),
+                "reward_pct": round(s.reward_pct, 3),
+                "rr": round(s.rr, 2),
+                "confidence": s.confidence,
+                "rationale": s.rationale,
+                "invalidation": s.invalidation,
+                "cost_pct": cost_pct,
                 "cost_verdict": verdict,
                 "corroborated_by": ",".join(s.meta.get("corroborated_by") or []) or None,
-                # NATIVE DICT, NOT A JSON STRING — found 20-Aug-2026 while
-                # chasing why meta->>'atr_pct_daily' and meta->>'retest_
-                # confirmed' returned NULL from plain SQL. `meta` is a jsonb
-                # column; the Supabase client already serializes a dict into
-                # it natively. json.dumps()-ing it here first meant the
-                # client serialized a STRING, so every row since sub_engine
-                # (or ATR, or anything else) was added has stored a JSON
-                # STRING inside the jsonb column, not a JSON OBJECT — every
-                # historical row confirmed via jsonb_typeof(meta)='string'.
-                # `_engine_of()` (allocation/scoring.py) already defends
-                # against this with its own json.loads() fallback, which is
-                # the only reason the prior/arbitration pipeline has been
-                # reading sub_engine correctly at all — but any OTHER
-                # consumer, including plain SQL (this session's own repeated
-                # diagnostic queries), silently gets NULL instead of the
-                # data. json.loads(json.dumps(...)) round-trips through the
-                # same default=str sanitising (numpy/Decimal/datetime values
-                # in s.meta become plain strings) while landing on an
-                # ordinary dict — the input the client needs to serialize it
-                # as a native object, not a second layer of string.
-                "meta": json.loads(json.dumps({**s.meta, "qty": qty}, default=str)),
+                "meta": {**s.meta, "qty": qty},
                 "regime_at_detection": mc_state,
-                # Stage D3, 24-Aug-2026 (migration 106) — found while
-                # building tools/event_core_compare.py: this table had NO
-                # detection timestamp at all, only scored_at (end of day).
-                # Gate D3's own "measured latency improvement in seconds"
-                # criterion is unmeasurable without it. Nullable column,
-                # every row from here forward carries the real moment the
-                # trusted polling loop recorded this detection.
-                "detected_at": datetime.now(IST).isoformat(),
+                "detected_at": detected_at,
                 "ai_verdict": advice.verdict if advice else None,
                 "ai_source": advice.source if advice else None,
-            }).execute()
+            }
+            log_dir = Path("logs")
+            log_dir.mkdir(exist_ok=True)
+            with open(log_dir / "intraday_setups.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(audit, default=str) + "\n")
+        except Exception:
+            # Local logging must never break the cycle
+            pass
+
+        # Supabase: ONLY TAKEN (Option A — blocks go to local JSONL only)
+        if verdict == "TAKEN":
+            try:
+                self.sb.table("intraday_setups").insert({
+                    "trade_date": today_ist().isoformat(),
+                    "symbol": s.symbol, "strategy": family, "phase": phase,
+                    "direction": s.direction, "entry": s.entry, "stop": s.stop,
+                    "target": s.target, "risk_pct": round(s.risk_pct, 3),
+                    "reward_pct": round(s.reward_pct, 3), "rr": round(s.rr, 2),
+                    "confidence": s.confidence, "rationale": s.rationale,
+                    "invalidation": s.invalidation, "cost_pct": cost_pct,
+                    "cost_verdict": verdict,
+                    "corroborated_by": ",".join(s.meta.get("corroborated_by") or []) or None,
+                    # NATIVE DICT, NOT A JSON STRING — found 20-Aug-2026 while
+                    # chasing why meta->>'atr_pct_daily' and meta->>'retest_
+                    # confirmed' returned NULL from plain SQL. `meta` is a jsonb
+                    # column; the Supabase client already serializes a dict into
+                    # it natively. json.dumps()-ing it here first meant the
+                    # client serialized a STRING, so every row since sub_engine
+                    # (or ATR, or anything else) was added has stored a JSON
+                    # STRING inside the jsonb column, not a JSON OBJECT — every
+                    # historical row confirmed via jsonb_typeof(meta)='string'.
+                    # `_engine_of()` (allocation/scoring.py) already defends
+                    # against this with its own json.loads() fallback, which is
+                    # the only reason the prior/arbitration pipeline has been
+                    # reading sub_engine correctly at all — but any OTHER
+                    # consumer, including plain SQL (this session's own repeated
+                    # diagnostic queries), silently gets NULL instead of the
+                    # data. json.loads(json.dumps(...)) round-trips through the
+                    # same default=str sanitising (numpy/Decimal/datetime values
+                    # in s.meta become plain strings) while landing on an
+                    # ordinary dict — the input the client needs to serialize it
+                    # as a native object, not a second layer of string.
+                    "meta": json.loads(json.dumps({**s.meta, "qty": qty}, default=str)),
+                    "regime_at_detection": mc_state,
+                    # Stage D3, 24-Aug-2026 (migration 106) — found while
+                    # building tools/event_core_compare.py: this table had NO
+                    # detection timestamp at all, only scored_at (end of day).
+                    # Gate D3's own "measured latency improvement in seconds"
+                    # criterion is unmeasurable without it. Nullable column,
+                    # every row from here forward carries the real moment the
+                    # trusted polling loop recorded this detection.
+                    "detected_at": datetime.now(IST).isoformat(),
+                    "ai_verdict": advice.verdict if advice else None,
+                    "ai_source": advice.source if advice else None,
+                }).execute()
+                self._recorded[f"{s.symbol}:{s.strategy}"] = (s.entry, verdict)
+            except Exception as e:
+                logger.debug(f"  setup record failed for {s.symbol}: {e}")
+        else:
+            # Blocked/VETOED/BELOW_CONVICTION: already logged locally, skip Supabase
             self._recorded[f"{s.symbol}:{s.strategy}"] = (s.entry, verdict)
-        except Exception as e:
-            logger.debug(f"  setup record failed for {s.symbol}: {e}")
 
     # ── one cycle ───────────────────────────────────────────────────────────
     def guard_positions(self, prices: dict[str, float]) -> list[dict]:
