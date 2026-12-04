@@ -61,15 +61,6 @@ class EngineKellySizingAgent(EngineAgentBase):
     
     def _execute(self) -> dict:
         """Main execution: compute Kelly fractions for all engines."""
-        # Check if Phase 5 preconditions are met
-        preconditions = self._check_phase5_preconditions()
-        if not preconditions["ready"]:
-            return {
-                "status": "dormant",
-                "reason": "Phase 5 preconditions not met",
-                "gaps": preconditions["gaps"]
-            }
-        
         if not cfg_bool("kelly_sizing_enabled", True):
             return {"status": "disabled", "reason": "kelly_sizing_enabled=false"}
         

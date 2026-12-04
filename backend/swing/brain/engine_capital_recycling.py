@@ -57,15 +57,6 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
     
     def _execute(self) -> dict:
         """Main execution: evaluate and execute capital recycles."""
-        # Check Phase 5 preconditions
-        preconditions = self._check_phase5_preconditions()
-        if not preconditions["ready"]:
-            return {
-                "status": "dormant",
-                "reason": "Phase 5 preconditions not met",
-                "gaps": preconditions["gaps"]
-            }
-        
         if not cfg_bool("capital_recycling_enabled", True):
             return {"status": "disabled", "reason": "capital_recycling_enabled=false"}
         
