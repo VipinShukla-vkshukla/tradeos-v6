@@ -79,6 +79,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from config import cfg_bool, cfg_float, cfg_int
+from swing.signals.engine_params import get_param
 from intraday.session import PRIME
 from intraday.strategies.base import Setup, SymbolContext, confirmation_pct, risk_from_structure
 
@@ -138,12 +139,12 @@ class OpeningRangeBreakout:
         # makes an early "breakout" prone to reversing once the imbalance
         # clears. Default matches the OPEN/MID split precisely (09:15 + 45
         # = 10:00). 0 restores the pre-fix behaviour.
-        min_since_open = cfg_float("orb_min_minutes_since_open", 45.0)
+        min_since_open = get_param("ORB", "orb_min_minutes_since_open", 45.0)
         mso = ctx.minutes_since_open()
         if min_since_open > 0 and mso is not None and mso < min_since_open:
             return None
 
-        window = cfg_int("orb_window_min", 15)
+        window = get_param("ORB", "orb_window_min", 15)
         rng = ctx.range_between(0, window)
         if not rng or not ctx.ltp:
             return None
@@ -157,8 +158,8 @@ class OpeningRangeBreakout:
         # moves. Both bounds matter: too tight is noise, too wide means the
         # day's move has already happened inside the opening window.
         atr = ctx.atr_pct_daily or 2.0
-        min_range = cfg_float("orb_min_range_frac", 0.15) * atr
-        max_range = cfg_float("orb_max_range_frac", 0.70) * atr
+        min_range = get_param("ORB", "orb_min_range_frac", 0.15) * atr
+        max_range = get_param("ORB", "orb_max_range_frac", 0.70) * atr
         if range_pct < min_range:
             return None
         if range_pct > max_range:
@@ -168,14 +169,14 @@ class OpeningRangeBreakout:
             return None                     # no break yet
 
         break_pct = (ctx.ltp - hi) / hi * 100.0
-        max_chase = cfg_float("orb_max_chase_pct", 0.60)
+        max_chase = get_param("ORB", "orb_max_chase_pct", 0.60)
         if break_pct > max_chase:
             return None                     # the move is already spent
 
         # ── "STRENGTH" — 12-Aug-2026 ──────────────────────────────────────
         # See base.confirmation_pct() for the full trace and why the floor is
         # the invalidation buffer.
-        min_break = confirmation_pct(range_pct, cfg_float("orb_min_break_frac", 0.10))
+        min_break = confirmation_pct(range_pct, get_param("ORB", "orb_min_break_frac", 0.10))
         retest_ok = False
         if break_pct < min_break:
             # ── "RETEST" — the arm this module's docstring named on
@@ -191,15 +192,15 @@ class OpeningRangeBreakout:
             # the existing one: strength-confirmed setups are entirely
             # unaffected, this only rescues setups that would otherwise be
             # refused as "a quote, not a break".
-            if cfg_bool("orb_retest_confirmation_enabled", True):
+            if get_param("ORB", "orb_retest_confirmation_enabled", True):
                 retest_ok = _retest_and_held(
                     ctx.bars_after(window), hi,
-                    cfg_float("orb_retest_tolerance_pct", 0.15))
+                    get_param("ORB", "orb_retest_tolerance_pct", 0.15))
             if not retest_ok:
                 return None                 # neither arm confirmed — a quote
 
         vr = ctx.volume_ratio()
-        min_vr = cfg_float("orb_min_volume_ratio", 1.20)
+        min_vr = get_param("ORB", "orb_min_volume_ratio", 1.20)
         if vr is not None and vr < min_vr:
             return None
 
@@ -207,7 +208,7 @@ class OpeningRangeBreakout:
         # previous day's high is breaking into overhead supply.
         if ctx.prev_high and ctx.ltp < ctx.prev_high:
             supply_note = f" (still under PDH {ctx.prev_high:.2f})"
-            if cfg_float("orb_require_above_pdh", 1.0) >= 1.0:
+            if get_param("ORB", "orb_require_above_pdh", 1.0) >= 1.0:
                 return None
         else:
             supply_note = ""
@@ -220,8 +221,8 @@ class OpeningRangeBreakout:
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, lo * (1 - cfg_float("orb_stop_buffer_pct", 0.10) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("orb_max_risk_pct", 1.20))
+        frame = risk_from_structure(ctx.ltp, lo * (1 - get_param("ORB", "orb_stop_buffer_pct", 0.10) / 100.0), "LONG",
+                                    max_risk_pct=get_param("ORB", "orb_max_risk_pct", 1.20))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -236,9 +237,9 @@ class OpeningRangeBreakout:
         # structure that produced the trade. `max()`, never a replacement:
         # this can only WIDEN the target, never shrink one the flat multiple
         # already set, so no existing trade's target gets closer.
-        by_r = ctx.ltp + risk * cfg_float("orb_target_r", 2.0)
+        by_r = ctx.ltp + risk * get_param("ORB", "orb_target_r", 2.0)
         target = by_r
-        if cfg_bool("orb_measured_move_target_enabled", True):
+        if get_param("ORB", "orb_measured_move_target_enabled", True):
             measured = ctx.ltp + (hi - lo)
             target = max(by_r, measured)
 

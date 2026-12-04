@@ -1,10 +1,14 @@
 """
-TradeOS v7 — Engine Coordinator Agent
-======================================
-Orchestrates the engine intelligence system: receives proposals from Optimizer,
-alerts from Drift Sentinel, ideas from Research Agent; cross-validates gates;
-makes final APPLY/REJECT/DEFER decisions; writes ENGINE_INTELLIGENCE_v2;
-sends Telegram alerts; logs to brain_proposals with rollback_value.
+TradeOS v7 — Engine Coordinator Agent (v2.1)
+==============================================
+Orchestrates the engine intelligence system: 
+- Receives proposals from Optimizer, alerts from Drift Sentinel, 
+  continuous updates from Exit/Entry/Param/Regime/Risk agents
+- Cross-validates 11 gates
+- Makes final APPLY/REJECT/DEFER/QUARANTINE/ROLLBACK decisions
+- Writes ENGINE_INTELLIGENCE_v2 atomically
+- Sends Telegram alerts; logs to brain_proposals with rollback_value
+- Single kill switch: engine_intelligence_enabled
 
 AUTO-APPLY: No human in loop. Coordinator applies if ALL gates pass.
 """
@@ -27,28 +31,36 @@ from swing.signals.engine_registry import (
     load_intelligence, save_intelligence, get_engine_intelligence,
     ENGINE_GROUPS, ENGINE_TO_GROUP,
 )
+
+# Import new agents
 from swing.brain.engine_optimizer import (
     run_weekly_optimization, EngineProposal, BacktestResult,
 )
+from swing.brain.engine_exit_agent import EngineExitAgent
+from swing.brain.engine_entry_agent import EngineEntryAgent
+from swing.brain.engine_param_adapter import EngineParamAdapter
+from swing.brain.engine_regime_embedding import EngineRegimeEmbeddingAgent
+from swing.brain.engine_risk_budget import EngineRiskBudgetAgent
 
-# ═══════════════════════════════════════════════════════════════════════════════
+
+# ════════════════════════════════════════════════════════════════════════════════
 # DATA STRUCTURES
-# ═══════════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════════════════════
 
 @dataclass
 class CoordinatorDecision:
     engine: str
     action: str  # APPLY | REJECT | DEFER | QUARANTINE | ROLLBACK
     reason: str
-    proposal: EngineProposal | None = None
+    proposal: Any = None
     rollback_value: dict | None = None
     applied_at: str | None = None
     alerts_sent: bool = False
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════════════════════
 # TELEGRAM ALERTS
-# ═══════════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════════════════════
 
 def send_telegram_alert(message: str, urgency: str = "INFO") -> bool:
     """Send alert via Telegram bot."""
@@ -110,9 +122,7 @@ def format_optimization_alert(decisions: list, summary: dict) -> str:
             if changes:
                 lines.append(f"   Changes: {', '.join(changes[:5])}{'...' if len(changes) > 5 else ''}")
         
-        lines.append("")
-    
-    return "\n".join(lines)
+        return "\n".join(lines)
 
 
 def format_drift_alert(engine: str, action: str, details: dict) -> str:
@@ -131,9 +141,32 @@ def format_drift_alert(engine: str, action: str, details: dict) -> str:
     return "\n".join(lines)
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+def format_agent_alert(agent_name: str, engine: str, action: str, details: dict) -> str:
+    """Format continuous agent alert for Telegram."""
+    emoji_map = {
+        "exit_agent": "🚪",
+        "entry_agent": "🎯", 
+        "param_adapter": "⚙️",
+        "regime_embedding": "🌊",
+        "risk_budget": "💰",
+    }
+    emoji = emoji_map.get(agent_name, "🤖")
+    
+    lines = [
+        f"{emoji} <b>{agent_name.upper()}: {engine}</b> — {action}",
+        f"📅 {datetime.now(IST).strftime('%Y-%m-%d %H:%M IST')}",
+    ]
+    
+    for key, val in details.items():
+        if key not in ("arms", "posteriors"):  # Skip verbose internals
+            lines.append(f"   {key}: {val}")
+    
+    return "\n".join(lines)
+
+
+# ═════════════════════════════════════════════════════════════════════════════════
 # BRAIN PROPOSALS LOGGING
-# ═══════════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════════════
 
 def log_brain_proposal(
     engine: str,
@@ -162,7 +195,7 @@ def log_brain_proposal(
             "backtest_result": json.dumps(backtest_result),
             "confidence": confidence,
             "status": status,
-            "source": "engine_optimizer",
+            "source": "engine_coordinator",
             "priority": 1 if high_impact else 5,
             "high_impact": high_impact,
             "rollback_value": json.dumps(old_value),  # Full rollback snapshot
@@ -176,9 +209,45 @@ def log_brain_proposal(
     return None
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+def log_agent_update(
+    agent_name: str,
+    engine: str,
+    action: str,
+    changes: dict,
+    details: dict,
+    status: str = "APPLIED",
+) -> int | None:
+    """Log continuous agent update to brain_proposals."""
+    try:
+        sb = get_supabase()
+        row = {
+            "analysis_run_id": f"{agent_name}_{date.today()}",
+            "proposal_type": f"AGENT_UPDATE_{agent_name.upper()}",
+            "target_key": f"engine_intelligence_v2.engines.{engine}",
+            "current_value": json.dumps({"note": "continuous_update"}),
+            "proposed_value": json.dumps(changes),
+            "rationale": f"{agent_name}: {action}",
+            "evidence": json.dumps(details),
+            "backtest_result": json.dumps(details),
+            "confidence": 0.8,
+            "status": status,
+            "source": f"engine_{agent_name}",
+            "priority": 3,
+            "high_impact": False,
+            "rollback_value": json.dumps({"note": "continuous_update"}),
+        }
+        
+        result = sb.table("brain_proposals").insert(row).execute()
+        if result.data:
+            return result.data[0]["id"]
+    except Exception as e:
+        logger.error(f"agent_update log failed: {e}")
+    return None
+
+
+# ═════════════════════════════════════════════════════════════════════════════════
 # AI_CONTEXT WRITES
-# ═══════════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════════════
 
 def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bool:
     """Write ENGINE_INTELLIGENCE summary to ai_context for alerts/dashboard."""
@@ -191,16 +260,20 @@ def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bo
             engine_summaries[engine] = {
                 "lifecycle": intel.get("lifecycle"),
                 "regime_weights": intel.get("regime_weights"),
-                "net_r_30d": intel.get("performance", {}).get("net_r_30d"),
-                "win_rate_30d": intel.get("performance", {}).get("win_rate_30d"),
-                "max_dd_30d": intel.get("performance", {}).get("max_dd_30d"),
-                "trades_30d": intel.get("performance", {}).get("trades_30d"),
-                "last_updated": intel.get("performance", {}).get("last_updated"),
+                "exit_policy": intel.get("exit_policy"),
+                "entry_params": intel.get("entry_params"),
+                "sizing_rules": intel.get("sizing_rules"),
+                "performance": intel.get("performance"),
+                "param_posteriors": intel.get("param_posteriors"),
+                "entry_bandit": intel.get("entry_bandit"),
+                "regime_embedding_active": intel.get("regime_embedding_active"),
             }
         
         context = {
             "version": intelligence.get("meta", {}).get("version", 2),
             "last_optimized": intelligence.get("meta", {}).get("last_optimized"),
+            "portfolio_constraints": intelligence.get("meta", {}).get("portfolio_constraints"),
+            "regime_embedding_weights": intelligence.get("meta", {}).get("regime_embedding_weights"),
             "engines": engine_summaries,
             "recent_decisions": [
                 {
@@ -213,6 +286,7 @@ def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bo
                 }
                 for d in decisions
             ],
+            "agent_health": intelligence.get("meta", {}).get("agent_health", {}),
         }
         
         today = str(date.today())
@@ -229,9 +303,9 @@ def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bo
         return False
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════════════════════
 # MAIN COORDINATOR LOGIC
-# ═══════════════════════════════════════════════════════════════════════════════
+# ═════════════════════════════════════════════════════════════════════════════════════
 
 def evaluate_proposal(proposal: EngineProposal, intelligence: dict) -> CoordinatorDecision:
     """
@@ -251,7 +325,7 @@ def evaluate_proposal(proposal: EngineProposal, intelligence: dict) -> Coordinat
                    f"Val: {proposal.backtest_results[0].net_r_val:+.4f}, "
                    f"Holdout: {proposal.backtest_results[0].net_r_holdout:+.4f}",
             proposal=proposal,
-            rollback_value=proposal.old_params,  # Store old params for rollback
+            rollback_value=proposal.old_params,
         )
     else:
         # Gates failed — REJECT with specific failures
@@ -291,7 +365,7 @@ def apply_decision(decision: CoordinatorDecision, intelligence: dict) -> bool:
             # New param not previously tracked
             intelligence["engines"][engine]["entry_params"][param] = {
                 "value": value,
-                "bounds": [0, 0],  # Unknown bounds
+                "bounds": [0, 0],
                 "step": 0,
                 "type": "float",
                 "description": "Auto-discovered",
@@ -306,16 +380,91 @@ def apply_decision(decision: CoordinatorDecision, intelligence: dict) -> bool:
     return True
 
 
+# ═════════════════════════════════════════════════════════════════════════════════════════
+# CONTINUOUS AGENT INTEGRATION
+# ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+def run_continuous_agents(intelligence: dict) -> dict:
+    """
+    Run all continuous agents and collect their updates.
+    Returns dict of agent results.
+    """
+    results = {}
+    
+    # Initialize agents
+    agents = {
+        "exit_agent": EngineExitAgent(),
+        "entry_agent": EngineEntryAgent(),
+        "param_adapter": EngineParamAdapter(),
+        "regime_embedding": EngineRegimeEmbeddingAgent(),
+        "risk_budget": EngineRiskBudgetAgent(),
+    }
+    
+    agent_results = {}
+    
+    for name, agent in agents.items():
+        if not cfg_bool(f"{agent.AGENT_NAME}_enabled", True):
+            logger.debug(f"{agent.AGENT_NAME}: disabled via config")
+            continue
+        
+        try:
+            result = agent.run_once()
+            agent_results[name] = result
+            
+            # Log agent update if it produced changes
+            if result.get("status") == "success" and result.get("details"):
+                for engine, details in result.get("details", {}).items():
+                    log_agent_update(
+                        agent_name=name,
+                        engine=engine,
+                        action="UPDATE",
+                        changes=details,
+                        details=details,
+                    )
+                    
+        except Exception as e:
+            logger.error(f"{agent.AGENT_NAME} failed: {e}")
+            agent_results[name] = {"status": "error", "error": str(e)}
+    
+    return agent_results
+
+
+def integrate_agent_results(intelligence: dict, agent_results: dict) -> int:
+    """
+    Integrate agent results into intelligence JSON.
+    Returns number of changes applied.
+    """
+    changes_applied = 0
+    
+    # Agent results are already written to intelligence by the agents themselves
+    # via their _update_engine_* methods. 
+    # We just need to refresh the intelligence and save if anything changed.
+    
+    # Check if any agent made changes
+    for name, result in agent_results.items():
+        if result.get("status") == "success" and result.get("details"):
+            changes_applied = len(result["details"])
+            if changes_applied > 0:
+                logger.info(f"Agent {name} applied {changes_applied} changes")
+    
+    return changes_applied
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# MAIN COORDINATOR CYCLE
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+
 def run_coordinator_cycle() -> dict:
     """
     Main coordinator cycle:
-    1. Run weekly optimization (gets all proposals)
-    2. Evaluate each proposal
-    3. Apply APPROVED proposals
-    4. Save updated intelligence
-    5. Log to brain_proposals
-    6. Write ai_context
-    7. Send Telegram alert
+    1. Run continuous agents (Exit, Entry, Param, Regime, Risk)
+    2. Run weekly optimization (gets all proposals)
+    3. Evaluate each proposal
+    4. Apply APPROVED proposals
+    5. Save updated intelligence
+    6. Log to brain_proposals
+    7. Write ai_context
+    8. Send Telegram alert
     """
     # KILL SWITCH — master control for entire Engine Intelligence System
     if not cfg_bool("engine_intelligence_enabled", True):
@@ -329,12 +478,22 @@ def run_coordinator_cycle() -> dict:
     # Load current intelligence
     intelligence = load_intelligence()
     
-    # Run optimization
+    # ── PHASE 1: Run continuous agents ────────────────────────────────────────
+    logger.info("Phase 1: Running continuous agents...")
+    agent_results = run_continuous_agents(intelligence)
+    integrate_agent_results(intelligence, agent_results)
+    
+    # Reload intelligence after agent updates
+    intelligence = load_intelligence()
+    
+    # ── PHASE 2: Run weekly optimization ──────────────────────────────────────
+    logger.info("Phase 2: Running weekly optimization...")
     opt_result = run_weekly_optimization()
     proposals = opt_result["proposals"]
     summary = opt_result["summary"]
     
-    # Evaluate each proposal
+    # ── PHASE 3: Evaluate proposals ───────────────────────────────────────────
+    logger.info("Phase 3: Evaluating proposals...")
     decisions = []
     applied_count = 0
     rejected_count = 0
@@ -366,7 +525,7 @@ def run_coordinator_cycle() -> dict:
                     )
                 else:
                     logger.error(f"Failed to apply decision for {engine}")
-            
+                
             elif decision.action == "REJECT":
                 rejected_count += 1
                 log_brain_proposal(
@@ -385,17 +544,17 @@ def run_coordinator_cycle() -> dict:
             else:
                 deferred_count += 1
     
-    # Save updated intelligence
+    # ── PHASE 4: Save updated intelligence ────────────────────────────────────
     if applied_count > 0:
         if save_intelligence(intelligence):
             logger.success(f"Saved updated ENGINE_INTELLIGENCE_v2 with {applied_count} changes")
         else:
             logger.error("Failed to save intelligence")
     
-    # Write ai_context
+    # ── PHASE 5: Write ai_context ─────────────────────────────────────────────
     write_engine_intelligence_context(intelligence, decisions)
     
-    # Send Telegram alert
+    # ── PHASE 6: Send Telegram alert ──────────────────────────────────────────
     alert_lines = [
         f"🧠 <b>ENGINE COORDINATOR CYCLE COMPLETE</b> — {date.today()}",
         f"✅ Applied: {applied_count} | ❌ Rejected: {rejected_count} | ⏸️ Deferred: {deferred_count}",
@@ -421,6 +580,13 @@ def run_coordinator_cycle() -> dict:
             if changes:
                 alert_lines.append(f"   Changes: {', '.join(changes[:3])}")
     
+    # Add agent status summary
+    alert_lines.append("")
+    alert_lines.append("🤖 <b>CONTINUOUS AGENTS STATUS</b>")
+    for name, result in agent_results.items():
+        status_emoji = "✅" if result.get("status") == "success" else "❌"
+        alert_lines.append(f"  {status_emoji} {name}: {result.get('status', 'unknown')}")
+    
     send_telegram_alert("\n".join(alert_lines))
     
     logger.info(f"Coordinator cycle complete: {applied_count} applied, {rejected_count} rejected")
@@ -431,12 +597,13 @@ def run_coordinator_cycle() -> dict:
         "applied": applied_count,
         "rejected": rejected_count,
         "deferred": deferred_count,
+        "agent_results": agent_results,
     }
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════
 # DRIFT RESPONSE (called by Drift Sentinel)
-# ═══════════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 def handle_drift_alert(engine: str, action: str, details: dict) -> CoordinatorDecision:
     """
@@ -489,9 +656,28 @@ def handle_drift_alert(engine: str, action: str, details: dict) -> CoordinatorDe
     return CoordinatorDecision(engine=engine, action="FAILED", reason="Save failed")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
+# ═════════════════════════════════════════════════════════════════════════════════════════════════════
+# AGENT ALERT HANDLERS
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+def handle_agent_alert(agent_name: str, engine: str, action: str, details: dict):
+    """Handle alert from continuous agent."""
+    alert_msg = format_agent_alert(agent_name, engine, action, details)
+    send_telegram_alert(alert_msg, urgency="INFO")
+    
+    # Log to brain_proposals
+    log_agent_update(
+        agent_name=agent_name,
+        engine=engine,
+        action=action,
+        changes=details,
+        details=details,
+    )
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════
 # MAIN ENTRY POINT
-# ═══════════════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 def main() -> dict:
     """Main entry point for coordinator."""
@@ -499,5 +685,4 @@ def main() -> dict:
 
 
 if __name__ == "__main__":
-    result = main()
-    print(json.dumps(result, default=str, indent=2))
+    main()

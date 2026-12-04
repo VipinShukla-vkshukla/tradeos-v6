@@ -93,17 +93,17 @@ class GapDownBounce:
         # Must be down at least the proposal's own threshold — bigger than a
         # plain ATR fraction so this stays a genuine gap, not routine noise,
         # mirroring how gap_and_go.py sizes ITS minimum on the upside.
-        min_gap = max(cfg_float("gdb_min_gap_pct", 1.00), atr * cfg_float("gdb_min_gap_atr_frac", 0.35))
+        min_gap = max(get_param("GAP_DOWN_BOUNCE", "gdb_min_gap_pct", 1.00), atr * get_param("GAP_DOWN_BOUNCE", "gdb_min_gap_atr_frac", 0.35))
         if gap_pct > -min_gap:
             return None
         # Too large and this is an exhaustion/crash gap, not overnight noise
         # a normal session absorbs — a different regime "buy the dip" does
         # not apply to. Mirrors gap_and_go.py's upside exhaustion bound.
-        max_gap = atr * cfg_float("gdb_max_gap_atr_frac", 2.00)
+        max_gap = atr * get_param("GAP_DOWN_BOUNCE", "gdb_max_gap_atr_frac", 2.00)
         if gap_pct < -max_gap:
             return None
 
-        lookback = cfg_int("gdb_lookback_bars", 12)
+        lookback = get_param("GAP_DOWN_BOUNCE", "gdb_lookback_bars", 12)
         recent = ctx.bars[-lookback:]
         if len(recent) < 4:
             return None
@@ -113,7 +113,7 @@ class GapDownBounce:
         # is just "price is above average", a description, not a setup —
         # same reasoning as vwap_reclaim.py's identical check.
         below = [b for b in recent if b.close < ctx.vwap]
-        min_below = cfg_int("gdb_min_bars_below", 2)
+        min_below = get_param("GAP_DOWN_BOUNCE", "gdb_min_bars_below", 2)
         if len(below) < min_below:
             return None
         if ctx.ltp <= ctx.vwap:
@@ -127,7 +127,7 @@ class GapDownBounce:
             return None
 
         reclaim_pct = (ctx.ltp - ctx.vwap) / ctx.vwap * 100.0
-        if reclaim_pct > cfg_float("gdb_max_extension_pct", 0.50):
+        if reclaim_pct > get_param("GAP_DOWN_BOUNCE", "gdb_max_extension_pct", 0.50):
             return None                    # already extended past the level
 
         # ── AND A LOWER BOUND — 12-Aug-2026 ──────────────────────────────
@@ -144,7 +144,7 @@ class GapDownBounce:
             return None                    # touching VWAP, not reclaiming it
 
         vr = ctx.volume_ratio()
-        min_vr = cfg_float("gdb_min_volume_ratio", 1.10)
+        min_vr = get_param("GAP_DOWN_BOUNCE", "gdb_min_volume_ratio", 1.10)
         if vr is not None and vr < min_vr:
             return None                    # a quiet drift back, not real buying
 
@@ -155,8 +155,8 @@ class GapDownBounce:
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, swing_low * (1 - cfg_float("gdb_stop_buffer_pct", 0.10) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("gdb_max_risk_pct", 1.10))
+        frame = risk_from_structure(ctx.ltp, swing_low * (1 - get_param("GAP_DOWN_BOUNCE", "gdb_stop_buffer_pct", 0.10) / 100.0), "LONG",
+                                    max_risk_pct=get_param("GAP_DOWN_BOUNCE", "gdb_max_risk_pct", 1.10))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -165,8 +165,8 @@ class GapDownBounce:
         # level the stock already proved it can reach today — falling back
         # to an R-multiple only when there is nothing proven left to reach
         # for. Same shape as VWR's own (also 10-Aug-fixed) target logic.
-        by_r = ctx.ltp + risk * cfg_float("gdb_target_r", 2.0)
-        min_worthwhile = ctx.ltp + risk * cfg_float("gdb_min_target_r", 1.0)
+        by_r = ctx.ltp + risk * get_param("GAP_DOWN_BOUNCE", "gdb_target_r", 2.0)
+        min_worthwhile = ctx.ltp + risk * get_param("GAP_DOWN_BOUNCE", "gdb_min_target_r", 1.0)
         if ctx.day_high and ctx.day_high * 1.001 >= min_worthwhile:
             target = ctx.day_high * 1.001
         else:

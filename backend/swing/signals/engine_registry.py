@@ -352,6 +352,10 @@ def build_default_engine_intelligence() -> dict:
                 "longest_streak": 0,
                 "last_updated": None,
             },
+            # New fields for continuous agents
+            "param_posteriors": {},
+            "entry_bandit": {},
+            "regime_embedding_active": False,
             "meta": {
                 "group": group,
                 "framework": "INTRADAY" if engine in INTRADAY_ENGINES else "SWING",
@@ -397,6 +401,17 @@ def build_default_engine_intelligence() -> dict:
                 "stress_all_passed": True,
                 "min_win_rate_val": 40,
                 "max_longest_streak": 8,
+            },
+            # New meta fields for continuous agents
+            "agent_health": {},
+            "regime_embedding_weights": {},
+            "portfolio_constraints": {},
+            "agent_config": {
+                "exit_agent_enabled": True,
+                "entry_agent_enabled": True,
+                "param_adapter_enabled": True,
+                "regime_embedding_enabled": True,
+                "risk_budget_enabled": True,
             },
         }
     }
@@ -591,6 +606,24 @@ def get_engine_regime_weight(engine: str, regime: str) -> float:
     """Get regime weight for engine."""
     intel = get_engine_intelligence(engine)
     return intel.get("regime_weights", {}).get(regime, DEFAULT_REGIME_WEIGHT.get(regime, 1.0))
+
+
+def get_engine_param_posteriors(engine: str) -> dict:
+    """Get parameter posteriors for engine."""
+    intel = get_engine_intelligence(engine)
+    return intel.get("param_posteriors", {})
+
+
+def get_engine_entry_bandit(engine: str) -> dict:
+    """Get entry bandit state for engine."""
+    intel = get_engine_intelligence(engine)
+    return intel.get("entry_bandit", {})
+
+
+def is_regime_embedding_active(engine: str) -> bool:
+    """Check if regime embedding is active for engine."""
+    intel = get_engine_intelligence(engine)
+    return intel.get("regime_embedding_active", False)
 
 
 def get_engine_lifecycle(engine: str) -> str:

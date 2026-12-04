@@ -1,0 +1,259 @@
+"""
+TradeOS v7 — Engine Agent Base Class
+=====================================
+Base class for all engine intelligence agents.
+Provides common functionality: config, Supabase, logging, health tracking.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+
+from config import get_supabase, cfg_bool, cfg_int, cfg_float
+
+
+@dataclass
+class AgentHealth:
+    """Agent health status."""
+    agent_name: str
+    status: str = "healthy"  # "healthy", "degraded", "unhealthy", "disabled"
+    last_run: float = 0
+    last_success: float = 0
+    consecutive_failures: int = 0
+    total_runs: int = 0
+    total_successes: int = 0
+    avg_duration_ms: float = 0
+    last_error: str = ""
+    metadata: dict = field(default_factory=dict)
+
+
+class EngineAgentBase(ABC):
+    """
+    Base class for all engine intelligence agents.
+    
+    Provides:
+    - Configuration management
+    - Supabase connection
+    - Health tracking
+    - Kill switch compliance
+    - Structured logging
+    - Heartbeat reporting
+    """
+    
+    # Override in subclass
+    AGENT_NAME: str = "base_agent"
+    SCHEDULE_SECONDS: int = 300  # Default 5 minutes
+    REQUIRES_INTELLIGENCE_ENABLED: bool = True
+    
+    def __init__(self, sb=None):
+        self.sb = sb or get_supabase()
+        self._health = AgentHealth(agent_name=self.AGENT_NAME)
+        self._running = False
+        self._last_run_start = 0
+        
+    # ══════════════════════════════════════════════════════════════════════════════
+    # KILL SWITCH & CONFIG
+    # ══════════════════════════════════════════════════════════════════════════════
+    
+    def _is_enabled(self) -> bool:
+        """Check if intelligence system is enabled."""
+        if not self.REQUIRES_INTELLIGENCE_ENABLED:
+            return True
+        return cfg_bool("engine_intelligence_enabled", False)
+    
+    def _get_config(self, key: str, default: Any = None) -> Any:
+        """Get agent-specific config with fallback."""
+        # Try agent-specific config first
+        agent_key = f"{self.AGENT_NAME}_{key}"
+        val = cfg_float(agent_key, cfg_int(agent_key, cfg_bool(agent_key, default)))
+        if val != default:
+            return val
+        return default
+    
+    # ══════════════════════════════════════════════════════════════════════════════
+    # HEALTH TRACKING
+    # ══════════════════════════════════════════════════════════════════════════════
+    
+    def _start_run(self) -> None:
+        """Mark run start."""
+        self._last_run_start = time.time()
+        self._health.total_runs += 1
+        self._running = True
+    
+    def _end_run(self, success: bool, error: str = "") -> None:
+        """Mark run end and update health."""
+        duration_ms = (time.time() - self._last_run_start) * 1000
+        self._running = False
+        self._health.last_run = time.time()
+        
+        if success:
+            self._health.total_successes += 1
+            self._health.consecutive_failures = 0
+            self._health.last_success = time.time()
+            self._health.last_error = ""
+        else:
+            self._health.consecutive_failures += 1
+            self._health.last_error = error
+        
+        # Update average duration
+        n = self._health.total_runs
+        self._health.avg_duration_ms = (
+            (self._health.avg_duration_ms * (n - 1) + duration_ms) / n
+        )
+        
+        # Update status
+        if self._health.consecutive_failures >= 3:
+            self._health.status = "degraded"
+        elif self._health.consecutive_failures >= 5:
+            self._health.status = "unhealthy"
+        else:
+            self._health.status = "healthy"
+        
+        # Persist health
+        self._persist_health()
+    
+    def _persist_health(self) -> None:
+        """Persist health to Supabase."""
+        try:
+            self.sb.table("agent_heartbeats").upsert({
+                "agent_name": self.AGENT_NAME,
+                "status": self._health.status,
+                "last_run": datetime.fromtimestamp(self._health.last_run).isoformat() if self._health.last_run else None,
+                "last_success": datetime.fromtimestamp(self._health.last_success).isoformat() if self._health.last_success else None,
+                "consecutive_failures": self._health.consecutive_failures,
+                "total_runs": self._health.total_runs,
+                "total_successes": self._health.total_successes,
+                "avg_duration_ms": round(self._health.avg_duration_ms, 2),
+                "last_error": self._health.last_error,
+                "metadata": self._health.metadata,
+                "updated_at": "now()",
+            }).execute()
+        except Exception as e:
+            logger.debug(f"Failed to persist health for {self.AGENT_NAME}: {e}")
+    
+    def get_health(self) -> AgentHealth:
+        """Get current health status."""
+        return self._health
+    
+    # ══════════════════════════════════════════════════════════════════════════════
+    # INTELLIGENCE JSON MANAGEMENT
+    # ═══════════════════════════════════════════════════════════════════════════════
+    
+    def _load_intelligence(self) -> dict:
+        """Load ENGINE_INTELLIGENCE_v2 from Supabase."""
+        try:
+            row = self.sb.table("system_config").select("value").eq("key", "engine_intelligence_v2").execute().data
+            if row and row[0].get("value"):
+                val = row[0]["value"]
+                return json.loads(val) if isinstance(val, str) else val
+        except Exception as e:
+            logger.warning(f"{self.AGENT_NAME}: Failed to load intelligence: {e}")
+        return {"engines": {}, "groups": {}, "regime_map": {}, "meta": {}}
+    
+    def _save_intelligence(self, intelligence: dict) -> bool:
+        """Save ENGINE_INTELLIGENCE_v2 to Supabase."""
+        try:
+            self.sb.table("system_config").upsert({
+                "key": "engine_intelligence_v2",
+                "value": json.dumps(intelligence),
+                "updated_at": "now()",
+            }).execute()
+            return True
+        except Exception as e:
+            logger.error(f"{self.AGENT_NAME}: Failed to save intelligence: {e}")
+            return False
+    
+    def _get_engine_intel(self, engine: str) -> dict:
+        """Get intelligence for specific engine."""
+        intel = self._load_intelligence()
+        return intel.get("engines", {}).get(engine, {})
+    
+    def _update_engine_intel(self, engine: str, updates: dict) -> bool:
+        """Update specific engine's intelligence."""
+        intel = self._load_intelligence()
+        if "engines" not in intel:
+            intel["engines"] = {}
+        if engine not in intel["engines"]:
+            intel["engines"][engine] = {}
+        
+        # Deep merge
+        self._deep_merge(intel["engines"][engine], updates)
+        intel["engines"][engine]["last_updated"] = datetime.now().isoformat()
+        
+        return self._save_intelligence(intel)
+    
+    def _deep_merge(self, target: dict, source: dict) -> None:
+        """Deep merge source into target."""
+        for key, value in source.items():
+            if key in target and isinstance(target[key], dict) and isinstance(value, dict):
+                self._deep_merge(target[key], value)
+            else:
+                target[key] = value
+    
+    # ══════════════════════════════════════════════════════════════════════════════
+    # MAIN RUN LOOP
+    # ══════════════════════════════════════════════════════════════════════════════
+    
+    def run_once(self) -> dict:
+        """
+        Execute one agent run.
+        Returns result dict with success status and metadata.
+        """
+        if not self._is_enabled():
+            return {"status": "disabled", "reason": "engine_intelligence_enabled=false"}
+        
+        self._start_run()
+        try:
+            result = self._execute()
+            self._end_run(success=True)
+            return {"status": "success", **result}
+        except Exception as e:
+            error_msg = f"{type(e).__name__}: {e}"
+            logger.error(f"{self.AGENT_NAME} failed: {error_msg}")
+            self._end_run(success=False, error=error_msg)
+            return {"status": "error", "error": error_msg}
+    
+    @abstractmethod
+    def _execute(self) -> dict:
+        """
+        Execute agent logic.
+        Must be implemented by subclass.
+        Returns dict with result metadata.
+        """
+        pass
+    
+    def run_continuous(self) -> None:
+        """Run agent continuously on schedule."""
+        logger.info(f"{self.AGENT_NAME} starting continuous run (every {self.SCHEDULE_SECONDS}s)")
+        while True:
+            try:
+                self.run_once()
+            except KeyboardInterrupt:
+                logger.info(f"{self.AGENT_NAME} stopped by user")
+                break
+            except Exception as e:
+                logger.error(f"{self.AGENT_NAME} unexpected error: {e}")
+            
+            time.sleep(self.SCHEDULE_SECONDS)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# EXPORTS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+__all__ = [
+    "EngineAgentBase",
+    "AgentHealth",
+]

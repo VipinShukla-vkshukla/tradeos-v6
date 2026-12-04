@@ -126,6 +126,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from config import cfg_bool, cfg_float, cfg_int
+from swing.signals.engine_params import get_param
 from intraday.session import PRIME, DRIFT, AFTERNOON
 from intraday.shortability import can_short
 from intraday.strategies.base import Setup, SymbolContext, risk_from_structure
@@ -145,7 +146,7 @@ class IgnitionMomentum:
             return None
         if not (ctx.prev_close and ctx.ltp and ctx.bars):
             return None
-        if len(ctx.bars) < cfg_int("ign_min_bars", 8):
+        if len(ctx.bars) < get_param("IGNITION", "ign_min_bars", 8):
             return None
 
         # THE OPENING HOUR IS WHERE THIS ENGINE'S EDGE ACTUALLY LIVES OR
@@ -172,7 +173,7 @@ class IgnitionMomentum:
         # the redesigned population clears this project's own n=100
         # sufficiency bar with room to spare, unlike migration 138's n=52.
         # One config row away from reversible if real trades disagree.
-        if cfg_bool("ign_exclude_open_hour_enabled", True):
+        if get_param("IGNITION", "ign_exclude_open_hour_enabled", True):
             # ctx.as_of, NOT datetime.now(IST) — this function is called
             # directly by the replay harness (tools/replay/detect.py), and
             # as_of is the instant the caller actually means: the real
@@ -186,14 +187,14 @@ class IgnitionMomentum:
 
         chg_pct = (ctx.ltp - ctx.prev_close) / ctx.prev_close * 100.0
         atr = ctx.atr_pct_daily or 2.0
-        min_move = max(cfg_float("ign_min_pct", 3.5),
-                       atr * cfg_float("ign_min_atr_frac", 1.2))
+        min_move = max(get_param("IGNITION", "ign_min_pct", 3.5),
+                       atr * get_param("IGNITION", "ign_min_atr_frac", 1.2))
 
         # REQUIRED, not merely rewarded — see module docstring. A missing
         # or weak volume reading refuses the setup outright, unlike GAP/
         # VCE/GDB which pass an unconfirmed move through without a bonus.
         vr = ctx.volume_ratio()
-        min_vr = cfg_float("ign_min_volume_ratio", 2.00)
+        min_vr = get_param("IGNITION", "ign_min_volume_ratio", 2.00)
         if vr is None or vr < min_vr:
             return None
 
@@ -204,27 +205,27 @@ class IgnitionMomentum:
         return None
 
     def _long(self, ctx, chg_pct, atr, vr, min_move, min_vr) -> Setup | None:
-        tol = cfg_float("ign_circuit_freeze_tol_pct", 0.10) / 100.0
+        tol = get_param("IGNITION", "ign_circuit_freeze_tol_pct", 0.10) / 100.0
         if ctx.upper_circuit and abs(ctx.ltp - ctx.upper_circuit) <= ctx.ltp * tol:
             return None   # nothing to buy into, no seller at a frozen top
 
-        lookback = cfg_int("ign_stop_lookback_bars", 20)
+        lookback = get_param("IGNITION", "ign_stop_lookback_bars", 20)
         window = ctx.bars[-lookback:]
         swing_low = min(b.low for b in window)
-        structural_stop = swing_low * (1 - cfg_float("ign_stop_buffer_pct", 0.12) / 100.0)
+        structural_stop = swing_low * (1 - get_param("IGNITION", "ign_stop_buffer_pct", 0.12) / 100.0)
 
         frame = risk_from_structure(ctx.ltp, structural_stop, "LONG",
-                                    max_risk_pct=cfg_float("ign_max_risk_pct", 1.75))
+                                    max_risk_pct=get_param("IGNITION", "ign_max_risk_pct", 1.75))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
-        target = ctx.ltp + risk * cfg_float("ign_target_r", 1.5)
+        target = ctx.ltp + risk * get_param("IGNITION", "ign_target_r", 1.5)
 
         # Daily trend logic (24-Sep-2026) — every switch ships OFF, see intraday/ign_trend.py.
         feats = T.active_feats(ctx)
         score = T.trend_score(feats, "LONG")
         gate = "off"
-        if cfg_bool("ign_trend_gate_enabled", False):
+        if get_param("IGNITION", "ign_trend_gate_enabled", False):
             gate, _, _ = T.trend_verdict(feats, **T.gate_cfg())
             if gate == "refuse":
                 return None
@@ -243,7 +244,7 @@ class IgnitionMomentum:
         )
 
     def _short(self, ctx, chg_pct, atr, vr, min_move, min_vr) -> Setup | None:
-        tol = cfg_float("ign_circuit_freeze_tol_pct", 0.10) / 100.0
+        tol = get_param("IGNITION", "ign_circuit_freeze_tol_pct", 0.10) / 100.0
         if ctx.lower_circuit and abs(ctx.ltp - ctx.lower_circuit) <= ctx.ltp * tol:
             return None   # no bid to sell into, no cover liquidity if filled
 
@@ -254,22 +255,22 @@ class IgnitionMomentum:
         if not ok_sh:
             return None
 
-        lookback = cfg_int("ign_stop_lookback_bars", 20)
+        lookback = get_param("IGNITION", "ign_stop_lookback_bars", 20)
         window = ctx.bars[-lookback:]
         swing_high = max(b.high for b in window)
-        structural_stop = swing_high * (1 + cfg_float("ign_stop_buffer_pct", 0.12) / 100.0)
+        structural_stop = swing_high * (1 + get_param("IGNITION", "ign_stop_buffer_pct", 0.12) / 100.0)
 
         frame = risk_from_structure(ctx.ltp, structural_stop, "SHORT",
-                                    max_risk_pct=cfg_float("ign_max_risk_pct", 1.75))
+                                    max_risk_pct=get_param("IGNITION", "ign_max_risk_pct", 1.75))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
-        target = ctx.ltp - risk * cfg_float("ign_target_r", 1.5)
+        target = ctx.ltp - risk * get_param("IGNITION", "ign_target_r", 1.5)
 
         feats = T.active_feats(ctx)
         score = T.trend_score(feats, "SHORT")
         gate = "off"
-        if cfg_bool("ign_trend_short_gate_enabled", False):
+        if get_param("IGNITION", "ign_trend_short_gate_enabled", False):
             gate, _, _ = T.trend_verdict_short(feats, **T.short_gate_cfg())
             if gate == "refuse":
                 return None
@@ -299,7 +300,7 @@ class IgnitionMomentum:
         # Circuit proximity — CONFIDENCE ONLY, never a gate. See module
         # docstring for why: the operator explicitly wants a pure
         # volume-pump with no circuit in sight caught by this same engine.
-        near_pct = cfg_float("ign_circuit_near_pct", 2.0)
+        near_pct = get_param("IGNITION", "ign_circuit_near_pct", 2.0)
         if direction == "LONG" and ctx.upper_circuit and ctx.ltp:
             room = (ctx.upper_circuit - ctx.ltp) / ctx.ltp * 100.0
             if 0 <= room <= near_pct:
@@ -311,7 +312,7 @@ class IgnitionMomentum:
         # Trend-health score (24-Sep-2026), weight 0 = off. The one place a validated
         # daily signal would reach alloc_intraday_confidence_bands (it prices a
         # proposal from its band's realised R, keyed on this confidence).
-        w = cfg_float("ign_trend_confidence_weight", 0.0)
+        w = get_param("IGNITION", "ign_trend_confidence_weight", 0.0)
         if w and trend_score is not None:
             conf += w * trend_score
         return round(min(0.85, max(0.05, conf)), 2)

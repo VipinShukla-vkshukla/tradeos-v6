@@ -51,7 +51,7 @@ class RangeFade:
             return None
 
         bars = ctx.bars
-        if len(bars) < cfg_int("rng_min_bars", 20):
+        if len(bars) < get_param("RANGE_FADE", "rng_min_bars", 20):
             return None
 
         hi, lo = ctx.day_high, ctx.day_low
@@ -59,13 +59,13 @@ class RangeFade:
         atr = ctx.atr_pct_daily or 2.0
 
         # Wide enough to be worth trading edge-to-edge after costs...
-        if width_pct < atr * cfg_float("rng_min_width_atr_frac", 0.35):
+        if width_pct < atr * get_param("RANGE_FADE", "rng_min_width_atr_frac", 0.35):
             return None
         # ...but not so wide that it is a trend, not a range.
-        if width_pct > atr * cfg_float("rng_max_width_atr_frac", 1.10):
+        if width_pct > atr * get_param("RANGE_FADE", "rng_max_width_atr_frac", 1.10):
             return None
 
-        tol = cfg_float("rng_touch_tol_pct", 0.20) / 100.0
+        tol = get_param("RANGE_FADE", "rng_touch_tol_pct", 0.20) / 100.0
 
         def _touches(level: float, use_low: bool) -> int:
             count, armed = 0, False
@@ -80,34 +80,34 @@ class RangeFade:
 
         low_touches  = _touches(lo, True)
         high_touches = _touches(hi, False)
-        need = cfg_int("rng_min_touches_each", 2)
+        need = get_param("RANGE_FADE", "rng_min_touches_each", 2)
         if low_touches < need or high_touches < need:
             return None                      # not a proven range
 
         # Price must be AT the low, which is the only place this trade works.
         dist_low = (ctx.ltp - lo) / lo
-        if dist_low > cfg_float("rng_max_dist_from_low_pct", 0.25) / 100.0:
+        if dist_low > get_param("RANGE_FADE", "rng_max_dist_from_low_pct", 0.25) / 100.0:
             return None
 
         # A range low being tested on heavy volume is usually the range breaking,
         # not holding. This is the mirror of the breakout engines' volume rule.
         vr = ctx.volume_ratio()
-        if vr is not None and vr > cfg_float("rng_max_volume_ratio", 1.80):
+        if vr is not None and vr > get_param("RANGE_FADE", "rng_max_volume_ratio", 1.80):
             return None
 
         # The stop is STRUCTURAL and stays structural. When it is wider than
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, lo * (1 - cfg_float("rng_stop_buffer_pct", 0.25) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("rng_max_risk_pct", 0.70))
+        frame = risk_from_structure(ctx.ltp, lo * (1 - get_param("RANGE_FADE", "rng_stop_buffer_pct", 0.25) / 100.0), "LONG",
+                                    max_risk_pct=get_param("RANGE_FADE", "rng_max_risk_pct", 0.70))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
 
         # Target the opposite edge, shaded inside it — exiting where the sellers
         # are known to be beats asking for the last few paise.
-        target = lo + (hi - lo) * cfg_float("rng_target_frac", 0.85)
+        target = lo + (hi - lo) * get_param("RANGE_FADE", "rng_target_frac", 0.85)
         if target <= ctx.ltp:
             return None
 

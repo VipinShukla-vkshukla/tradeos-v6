@@ -218,7 +218,7 @@ def confidence_is_usable(conf: float) -> bool:
     but that needs the per-condition split (VWAP-rejection vs trap vs
     breakdown) this table does not separate.
     """
-    cap = cfg_float("intraday_short_max_confidence", 0.0)
+    cap = get_param("SHORT_DISTRIBUTION", "intraday_short_max_confidence", 0.0)
     return cap <= 0 or conf <= cap
 
 
@@ -257,7 +257,7 @@ class ShortDistribution:
         # this name is under distribution TODAY, not merely disliked.
         if not ctx.ltp or not ctx.prev_close or not ctx.vwap:
             return None
-        if len(ctx.bars) < cfg_int("intraday_short_min_bars", 15):
+        if len(ctx.bars) < get_param("SHORT_DISTRIBUTION", "intraday_short_min_bars", 15):
             return None
 
         # Below the previous close: the name is down on the day.
@@ -280,7 +280,7 @@ class ShortDistribution:
 
     # ── VWR: rallied into VWAP and been turned away ──────────────────────────
     def _vwap_rejection(self, ctx, phase, atr, chg) -> Setup | None:
-        near = cfg_float("intraday_short_vwap_near_pct", 0.35) / 100.0
+        near = get_param("SHORT_DISTRIBUTION", "intraday_short_vwap_near_pct", 0.35) / 100.0
         recent = ctx.bars[-6:]
         if len(recent) < 4:
             return None
@@ -309,9 +309,9 @@ class ShortDistribution:
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766). Routed
         # through the shared primitive 19-Aug-2026 -- see this module's own
         # header note on why it previously wasn't.
-        structural_stop = round(rej_high * (1 + cfg_float("intraday_short_stop_buffer_pct", 0.12) / 100.0), 2)
+        structural_stop = round(rej_high * (1 + get_param("SHORT_DISTRIBUTION", "intraday_short_stop_buffer_pct", 0.12) / 100.0), 2)
         frame = risk_from_structure(ctx.ltp, structural_stop, "SHORT",
-                                    max_risk_pct=cfg_float("intraday_short_max_risk_pct", 1.50))
+                                    max_risk_pct=get_param("SHORT_DISTRIBUTION", "intraday_short_max_risk_pct", 1.50))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -370,7 +370,7 @@ class ShortDistribution:
         if ctx.day_high <= ctx.prev_high:
             return None
         # And it must now be back below it, decisively.
-        back_inside = cfg_float("intraday_short_trap_reentry_pct", 0.20) / 100.0
+        back_inside = get_param("SHORT_DISTRIBUTION", "intraday_short_trap_reentry_pct", 0.20) / 100.0
         if ctx.ltp >= ctx.prev_high * (1 - back_inside):
             return None
         # The trapped buyers are AT the level. Below it by more than the chase
@@ -391,7 +391,7 @@ class ShortDistribution:
         # not once more after it. See this module's own header note: the old
         # `min(day_high, prev_high * buf) * buf` applied a second buffer to
         # whichever candidate won when it was prev_high.
-        buf = 1 + cfg_float("intraday_short_stop_buffer_pct", 0.12) / 100.0
+        buf = 1 + get_param("SHORT_DISTRIBUTION", "intraday_short_stop_buffer_pct", 0.12) / 100.0
         buffered_prev_high = ctx.prev_high * buf
         if ctx.day_high < buffered_prev_high:
             structural_stop = round(ctx.day_high * buf, 2)
@@ -404,7 +404,7 @@ class ShortDistribution:
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
         frame = risk_from_structure(ctx.ltp, structural_stop, "SHORT",
-                                    max_risk_pct=cfg_float("intraday_short_max_risk_pct", 1.50))
+                                    max_risk_pct=get_param("SHORT_DISTRIBUTION", "intraday_short_max_risk_pct", 1.50))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -443,7 +443,7 @@ class ShortDistribution:
 
     # ── ORB: broke the opening range low ─────────────────────────────────────
     def _range_breakdown(self, ctx, phase, atr, chg) -> Setup | None:
-        rng = ctx.range_between(0, cfg_int("intraday_orb_minutes", 15))
+        rng = ctx.range_between(0, get_param("SHORT_DISTRIBUTION", "intraday_orb_minutes", 15))
         if not rng:
             return None
         hi, lo = rng
@@ -455,10 +455,10 @@ class ShortDistribution:
         # A break on no volume is a drift, and drifts reverse. Required rather
         # than rewarded: this is the condition most prone to false signals.
         vr = ctx.volume_ratio()
-        if not vr or vr < cfg_float("intraday_short_orb_min_vol_ratio", 1.1):
+        if not vr or vr < get_param("SHORT_DISTRIBUTION", "intraday_short_orb_min_vol_ratio", 1.1):
             return None
 
-        structural_stop = round(min(hi, ctx.vwap) * (1 + cfg_float("intraday_short_stop_buffer_pct", 0.12) / 100.0), 2)
+        structural_stop = round(min(hi, ctx.vwap) * (1 + get_param("SHORT_DISTRIBUTION", "intraday_short_stop_buffer_pct", 0.12) / 100.0), 2)
         if structural_stop <= ctx.ltp:
             return None
         # The stop is STRUCTURAL and stays structural. When it is wider than
@@ -466,7 +466,7 @@ class ShortDistribution:
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
         frame = risk_from_structure(ctx.ltp, structural_stop, "SHORT",
-                                    max_risk_pct=cfg_float("intraday_short_max_risk_pct", 1.50))
+                                    max_risk_pct=get_param("SHORT_DISTRIBUTION", "intraday_short_max_risk_pct", 1.50))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -488,8 +488,8 @@ class ShortDistribution:
         # (allocation.policies._confirmation_key, F-48), not a second gate
         # on top of the volume/structure/confidence checks already above.
         retest_confirmed = _retest_and_held_short(
-            ctx.bars_after(cfg_int("intraday_orb_minutes", 15)), lo,
-            cfg_float("intraday_short_breakdown_retest_tolerance_pct", 0.15))
+            ctx.bars_after(get_param("SHORT_DISTRIBUTION", "intraday_orb_minutes", 15)), lo,
+            get_param("SHORT_DISTRIBUTION", "intraday_short_breakdown_retest_tolerance_pct", 0.15))
 
         return Setup(
             symbol=ctx.symbol, strategy=NAME, direction="SHORT",
@@ -549,10 +549,10 @@ class ShortDistribution:
         The cost model still has the last word: is_worth_taking refuses anything
         whose target does not clear the round trip by the keep-ratio.
         """
-        cap_pct = atr * cfg_float("intraday_short_target_atr_mult", 0.55)
+        cap_pct = atr * get_param("SHORT_DISTRIBUTION", "intraday_short_target_atr_mult", 0.55)
         by_atr = ctx.ltp * (1 - cap_pct / 100.0)
 
-        room = cfg_float("intraday_short_low_room_pct", 0.20) / 100.0
+        room = get_param("SHORT_DISTRIBUTION", "intraday_short_low_room_pct", 0.20) / 100.0
         if ctx.day_low and ctx.day_low < ctx.ltp * (1 - room):
             target = max(by_atr, ctx.day_low)      # max == nearest, moving down
         else:
@@ -563,6 +563,6 @@ class ShortDistribution:
         reward = ctx.ltp - target
         if risk <= 0 or reward <= 0:
             return None
-        if reward / risk < cfg_float("intraday_short_min_rr", 1.3):
+        if reward / risk < get_param("SHORT_DISTRIBUTION", "intraday_short_min_rr", 1.3):
             return None
         return target

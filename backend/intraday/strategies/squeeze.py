@@ -49,7 +49,7 @@ class SqueezeExpansion:
         if not (ctx.ltp and ctx.bars):
             return None
 
-        n = cfg_int("vce_window_bars", 8)
+        n = get_param("SQUEEZE", "vce_window_bars", 8)
         bars = ctx.bars
         if len(bars) < n * 2 + 1:
             return None
@@ -65,19 +65,19 @@ class SqueezeExpansion:
         ratio = recent_rng / prior_rng if prior_rng else 99.0
 
         # The contraction test.
-        if ratio > cfg_float("vce_max_contraction_ratio", 0.65):
+        if ratio > get_param("SQUEEZE", "vce_max_contraction_ratio", 0.65):
             return None
         # A range that is already microscopic relative to the stock's own daily
         # movement will produce a target too small to clear costs.
         atr = ctx.atr_pct_daily or 2.0
-        if recent_rng < atr * cfg_float("vce_min_range_atr_frac", 0.08):
+        if recent_rng < atr * get_param("SQUEEZE", "vce_min_range_atr_frac", 0.08):
             return None
 
         # The expansion test: price must be breaking the coil, not sitting in it.
         if ctx.ltp <= r_hi:
             return None
         break_pct = (ctx.ltp - r_hi) / r_hi * 100.0
-        if break_pct > cfg_float("vce_max_chase_pct", 0.45):
+        if break_pct > get_param("SQUEEZE", "vce_max_chase_pct", 0.45):
             return None
 
         # A RELEASE MUST CLEAR THE COIL, NOT TOUCH IT — 12-Aug-2026. Same
@@ -87,12 +87,12 @@ class SqueezeExpansion:
         # in ORB, because this engine's own invalidation level IS r_hi — the
         # line it was entering within four basis points of.
         # See base.confirmation_pct().
-        min_break = confirmation_pct(recent_rng, cfg_float("vce_min_break_frac", 0.10))
+        min_break = confirmation_pct(recent_rng, get_param("SQUEEZE", "vce_min_break_frac", 0.10))
         if break_pct < min_break:
             return None                      # touching the coil, not leaving it
 
         vr = ctx.volume_ratio()
-        min_vr = cfg_float("vce_min_volume_ratio", 1.40)
+        min_vr = get_param("SQUEEZE", "vce_min_volume_ratio", 1.40)
         if vr is not None and vr < min_vr:
             return None                      # widening, not releasing
 
@@ -102,8 +102,8 @@ class SqueezeExpansion:
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, r_lo * (1 - cfg_float("vce_stop_buffer_pct", 0.10) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("vce_max_risk_pct", 1.00))
+        frame = risk_from_structure(ctx.ltp, r_lo * (1 - get_param("SQUEEZE", "vce_stop_buffer_pct", 0.10) / 100.0), "LONG",
+                                    max_risk_pct=get_param("SQUEEZE", "vce_max_risk_pct", 1.00))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -111,11 +111,11 @@ class SqueezeExpansion:
         # Measured move: a coil typically travels at least the range it
         # compressed FROM, which is the honest target for this pattern.
         measured = ctx.ltp + (p_hi - p_lo)
-        by_r = ctx.ltp + risk * cfg_float("vce_target_r", 2.5)
+        by_r = ctx.ltp + risk * get_param("SQUEEZE", "vce_target_r", 2.5)
         target = max(by_r, measured)
 
         conf = 0.5
-        conf += min(0.2, (cfg_float("vce_max_contraction_ratio", 0.65) - ratio) * 0.5)
+        conf += min(0.2, (get_param("SQUEEZE", "vce_max_contraction_ratio", 0.65) - ratio) * 0.5)
         if vr:
             conf += min(0.2, (vr - min_vr) * 0.12)
         if ctx.rs_vs_index_pct and ctx.rs_vs_index_pct > 0:

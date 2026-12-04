@@ -53,7 +53,7 @@ class VwapReclaim:
         if not (ctx.vwap and ctx.ltp and ctx.bars):
             return None
 
-        lookback = cfg_int("vwr_lookback_bars", 12)
+        lookback = get_param("VWR", "vwr_lookback_bars", 12)
         recent = ctx.bars[-lookback:]
         if len(recent) < 4:
             return None
@@ -62,7 +62,7 @@ class VwapReclaim:
         # it now. Without the "spent time below" the trade is just "price is
         # above average", which is not a setup, it is a description.
         below = [b for b in recent if b.close < ctx.vwap]
-        min_below = cfg_int("vwr_min_bars_below", 3)
+        min_below = get_param("VWR", "vwr_min_bars_below", 3)
         if len(below) < min_below:
             return None
         if ctx.ltp <= ctx.vwap:
@@ -89,7 +89,7 @@ class VwapReclaim:
             return None
 
         reclaim_pct = (ctx.ltp - ctx.vwap) / ctx.vwap * 100.0
-        if reclaim_pct > cfg_float("vwr_max_extension_pct", 0.45):
+        if reclaim_pct > get_param("VWR", "vwr_max_extension_pct", 0.45):
             return None                    # already extended past the level
 
         # ── AND A LOWER BOUND — 12-Aug-2026 ──────────────────────────────
@@ -119,8 +119,8 @@ class VwapReclaim:
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
         frame = risk_from_structure(
-            ctx.ltp, swing_low * (1 - cfg_float("vwr_stop_buffer_pct", 0.08) / 100.0),
-            "LONG", max_risk_pct=cfg_float("vwr_max_risk_pct", 0.90))
+            ctx.ltp, swing_low * (1 - get_param("VWR", "vwr_stop_buffer_pct", 0.08) / 100.0),
+            "LONG", max_risk_pct=get_param("VWR", "vwr_max_risk_pct", 0.90))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -143,8 +143,8 @@ class VwapReclaim:
         # the target whenever it clears a minimum worthwhile distance; only
         # when the stock is already at/through its high — nothing proven left
         # to reach for — does the R-multiple stand in.
-        by_r = ctx.ltp + risk * cfg_float("vwr_target_r", 2.0)
-        min_worthwhile = ctx.ltp + risk * cfg_float("vwr_min_target_r", 1.0)
+        by_r = ctx.ltp + risk * get_param("VWR", "vwr_target_r", 2.0)
+        min_worthwhile = ctx.ltp + risk * get_param("VWR", "vwr_min_target_r", 1.0)
         if ctx.day_high and ctx.day_high * 1.001 >= min_worthwhile:
             target = ctx.day_high * 1.001
         else:

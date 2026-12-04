@@ -55,8 +55,8 @@ class GapAndGo:
         gap_pct = (ctx.day_open - ctx.prev_close) / ctx.prev_close * 100.0
         atr = ctx.atr_pct_daily or 2.0
 
-        min_gap = max(cfg_float("gap_min_pct", 0.60), atr * cfg_float("gap_min_atr_frac", 0.25))
-        max_gap = atr * cfg_float("gap_max_atr_frac", 1.60)
+        min_gap = max(get_param("GAP_AND_GO", "gap_min_pct", 0.60), atr * get_param("GAP_AND_GO", "gap_min_atr_frac", 0.25))
+        max_gap = atr * get_param("GAP_AND_GO", "gap_max_atr_frac", 1.60)
         if gap_pct < min_gap:
             return None
         if gap_pct > max_gap:
@@ -64,7 +64,7 @@ class GapAndGo:
 
         # The hold test. The opening range low is where the gap was defended;
         # trading below it means the gap has already been rejected.
-        window = cfg_int("gap_hold_window_min", 15)
+        window = get_param("GAP_AND_GO", "gap_hold_window_min", 15)
         rng = ctx.range_between(0, window)
         if not rng:
             return None
@@ -73,7 +73,7 @@ class GapAndGo:
             return None
         # Never buy a gap that has given back most of itself.
         retrace = (ctx.day_open - ctx.ltp) / (ctx.day_open - ctx.prev_close) * 100.0
-        if retrace > cfg_float("gap_max_retrace_pct", 50.0):
+        if retrace > get_param("GAP_AND_GO", "gap_max_retrace_pct", 50.0):
             return None
 
         # ── AND NEVER BUY ONE THAT HAS ALREADY RUN — 12-Aug-2026 ────────────
@@ -84,12 +84,12 @@ class GapAndGo:
         # had run roughly twice the gap's own size beyond the open — and the
         # rationale still printed "and held". Same one-sided-bound defect as
         # ORB's missing minimum break, in the opposite direction.
-        min_retrace = -cfg_float("gap_max_extension_pct", 60.0)
+        min_retrace = -get_param("GAP_AND_GO", "gap_max_extension_pct", 60.0)
         if retrace < min_retrace:
             return None                     # chasing an extended gap
 
         vr = ctx.volume_ratio()
-        min_vr = cfg_float("gap_min_volume_ratio", 1.30)
+        min_vr = get_param("GAP_AND_GO", "gap_min_volume_ratio", 1.30)
         if vr is not None and vr < min_vr:
             return None
 
@@ -99,13 +99,13 @@ class GapAndGo:
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, or_low * (1 - cfg_float("gap_stop_buffer_pct", 0.10) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("gap_max_risk_pct", 1.30))
+        frame = risk_from_structure(ctx.ltp, or_low * (1 - get_param("GAP_AND_GO", "gap_stop_buffer_pct", 0.10) / 100.0), "LONG",
+                                    max_risk_pct=get_param("GAP_AND_GO", "gap_max_risk_pct", 1.30))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
 
-        target = ctx.ltp + risk * cfg_float("gap_target_r", 2.0)
+        target = ctx.ltp + risk * get_param("GAP_AND_GO", "gap_target_r", 2.0)
 
         conf = 0.5
         if vr:

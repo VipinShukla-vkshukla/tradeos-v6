@@ -55,7 +55,7 @@ class PrevDayLevelRetest:
             return None
 
         # 1. The level must have been broken decisively at some point today.
-        broke = [b for b in bars if b.high > pdh * (1 + cfg_float("pdl_break_margin_pct", 0.08) / 100.0)]
+        broke = [b for b in bars if b.high > pdh * (1 + get_param("PREV_DAY_LEVELS", "pdl_break_margin_pct", 0.08) / 100.0)]
         if not broke:
             return None
 
@@ -70,7 +70,7 @@ class PrevDayLevelRetest:
         # exactly at the level means buying where the noise lives and where
         # every other stop sits; a retest that has held and lifted slightly is
         # the same thesis with evidence that it worked.
-        tol = cfg_float("pdl_retest_tol_pct", 0.55) / 100.0
+        tol = get_param("PREV_DAY_LEVELS", "pdl_retest_tol_pct", 0.55) / 100.0
         dist = (ctx.ltp - pdh) / pdh
         if dist < 0:
             return None                      # lost the level — no longer support
@@ -91,9 +91,9 @@ class PrevDayLevelRetest:
         #
         # Two components disagreeing about the same level is worse than either
         # threshold being wrong, because no value of one fixes the other.
-        inval_buf = cfg_float("intraday_invalidation_buffer_pct", 0.12)
-        fail_pct = min(cfg_float("pdl_fail_margin_pct", 0.15), inval_buf * 0.75)
-        look = bars[-cfg_int("pdl_hold_bars", 3):]
+        inval_buf = get_param("PREV_DAY_LEVELS", "intraday_invalidation_buffer_pct", 0.12)
+        fail_pct = min(get_param("PREV_DAY_LEVELS", "pdl_fail_margin_pct", 0.15), inval_buf * 0.75)
+        look = bars[-get_param("PREV_DAY_LEVELS", "pdl_hold_bars", 3):]
         if any(b.close < pdh * (1 - fail_pct / 100.0) for b in look):
             return None
 
@@ -112,14 +112,14 @@ class PrevDayLevelRetest:
         inval_level = pdh * (1 - inval_buf / 100.0)
         room_pct = (ctx.ltp - inval_level) / ctx.ltp * 100.0
         cost_pct = _rt(ctx.ltp, max(1, int(6000 // ctx.ltp))).pct_of_position
-        need = cost_pct * cfg_float("pdl_min_room_x_cost", 2.0)
+        need = cost_pct * get_param("PREV_DAY_LEVELS", "pdl_min_room_x_cost", 2.0)
         if room_pct < need:
             return None
 
         # 5. A retest on rising volume is distribution, not support. The good
         #    version comes back quietly.
         vr = ctx.volume_ratio()
-        max_vr = cfg_float("pdl_max_retest_volume_ratio", 2.5)
+        max_vr = get_param("PREV_DAY_LEVELS", "pdl_max_retest_volume_ratio", 2.5)
         if vr is not None and vr > max_vr:
             return None
 
@@ -134,15 +134,15 @@ class PrevDayLevelRetest:
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
         frame = risk_from_structure(
-            ctx.ltp, min(pdh * (1 - cfg_float("pdl_stop_buffer_pct", 0.25) / 100.0),
+            ctx.ltp, min(pdh * (1 - get_param("PREV_DAY_LEVELS", "pdl_stop_buffer_pct", 0.25) / 100.0),
                          inval_level * (1 - 0.05 / 100.0)),
-            "LONG", max_risk_pct=cfg_float("pdl_max_risk_pct", 0.80))
+            "LONG", max_risk_pct=get_param("PREV_DAY_LEVELS", "pdl_max_risk_pct", 0.80))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
 
         day_hi = ctx.day_high or ctx.ltp
-        by_r = ctx.ltp + risk * cfg_float("pdl_target_r", 2.5)
+        by_r = ctx.ltp + risk * get_param("PREV_DAY_LEVELS", "pdl_target_r", 2.5)
         target = max(by_r, day_hi * 1.002)
 
         conf = 0.55

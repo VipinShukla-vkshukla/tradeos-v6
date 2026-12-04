@@ -52,13 +52,13 @@ class TrendPullback:
             return None
 
         bars = ctx.bars
-        if len(bars) < cfg_int("pbk_min_bars", 15):
+        if len(bars) < get_param("PULLBACK", "pbk_min_bars", 15):
             return None
 
         # 1. It must actually be a trend day: price above VWAP for most of it.
         above = sum(1 for b in bars if b.close >= ctx.vwap)
         frac_above = above / len(bars)
-        if frac_above < cfg_float("pbk_min_frac_above_vwap", 0.70):
+        if frac_above < get_param("PULLBACK", "pbk_min_frac_above_vwap", 0.70):
             return None
 
         # 2. Price must be pulling back INTO the anchor, not sitting at highs
@@ -66,16 +66,16 @@ class TrendPullback:
         dist_vwap = (ctx.ltp - ctx.vwap) / ctx.vwap * 100.0
         if dist_vwap < 0:
             return None
-        if dist_vwap > cfg_float("pbk_max_dist_vwap_pct", 0.45):
+        if dist_vwap > get_param("PULLBACK", "pbk_max_dist_vwap_pct", 0.45):
             return None
         off_high = (ctx.day_high - ctx.ltp) / ctx.day_high * 100.0
-        if off_high < cfg_float("pbk_min_off_high_pct", 0.30):
+        if off_high < get_param("PULLBACK", "pbk_min_off_high_pct", 0.30):
             return None                      # still at the high, no pullback yet
 
         # 3. Count how many times the anchor has already been tested. Each test
         #    spends some of the demand that makes this work.
         touches, armed = 0, False
-        tol = cfg_float("pbk_touch_tol_pct", 0.25) / 100.0
+        tol = get_param("PULLBACK", "pbk_touch_tol_pct", 0.25) / 100.0
         for b in bars:
             near = abs(b.low - ctx.vwap) / ctx.vwap <= tol
             if near and not armed:
@@ -83,11 +83,11 @@ class TrendPullback:
                 armed = True
             elif (b.low - ctx.vwap) / ctx.vwap > tol * 2:
                 armed = False
-        if touches > cfg_int("pbk_max_touches", 2):
+        if touches > get_param("PULLBACK", "pbk_max_touches", 2):
             return None
 
         # 4. Higher-low structure — the pullback is controlled.
-        recent = bars[-cfg_int("pbk_structure_bars", 10):]
+        recent = bars[-get_param("PULLBACK", "pbk_structure_bars", 10):]
         lows = [b.low for b in recent]
         if len(lows) >= 4 and min(lows[-3:]) < min(lows[:3]) * (1 - tol):
             return None                      # making lower lows, not a pullback
@@ -99,8 +99,8 @@ class TrendPullback:
         # this engine can afford the setup is REFUSED, not re-priced onto a
         # level the structure never named -- base.risk_from_structure has the
         # measurement (pinned -0.5348R vs structural +0.0154R, n=1766).
-        frame = risk_from_structure(ctx.ltp, ctx.vwap * (1 - cfg_float("pbk_stop_buffer_pct", 0.15) / 100.0), "LONG",
-                                    max_risk_pct=cfg_float("pbk_max_risk_pct", 0.80))
+        frame = risk_from_structure(ctx.ltp, ctx.vwap * (1 - get_param("PULLBACK", "pbk_stop_buffer_pct", 0.15) / 100.0), "LONG",
+                                    max_risk_pct=get_param("PULLBACK", "pbk_max_risk_pct", 0.80))
         if frame is None:
             return None
         stop, risk = frame.stop, frame.risk
@@ -118,8 +118,8 @@ class TrendPullback:
         # `use_setup_target` exits AT this field, so a target never touched is
         # a trade that rides the give-back guard down instead of banking the
         # move it genuinely had.
-        by_r = ctx.ltp + risk * cfg_float("pbk_target_r", 2.5)
-        min_worthwhile = ctx.ltp + risk * cfg_float("pbk_min_target_r", 1.0)
+        by_r = ctx.ltp + risk * get_param("PULLBACK", "pbk_target_r", 2.5)
+        min_worthwhile = ctx.ltp + risk * get_param("PULLBACK", "pbk_min_target_r", 1.0)
         if ctx.day_high * 1.002 >= min_worthwhile:
             target = ctx.day_high * 1.002
         else:
