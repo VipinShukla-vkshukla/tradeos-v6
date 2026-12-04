@@ -1,6 +1,5 @@
 'use client';
 
-import dynamic from 'next/dynamic';
 import { Header } from '@/components/core/Header';
 import { Sidebar } from '@/components/core/Sidebar';
 import { useIntradayRegime } from '@/hooks/useIntradayRegime';
@@ -10,16 +9,7 @@ import { isSupabaseConfigured, getSupabaseWarning, queries } from '@/lib/supabas
 import { KeyboardShortcutsProvider } from '@/hooks/useKeyboardShortcuts';
 import { useState, useEffect } from 'react';
 import { DevelopmentBanner } from '@/app/page';
-
-// Dynamic import for AIHub to avoid SSR issues
-const AIHub = dynamic(() => import('@/pages/AIHub').then(m => m.default), {
-  ssr: false,
-  loading: () => (
-    <div className="flex items-center justify-center h-64">
-      <div className="animate-spin rounded-full h-12 w-12 border-4 border-primary border-t-transparent" />
-    </div>
-  ),
-});
+import { AIIntelTab } from '@/components/tabs/AIIntelTab';
 
 export default function AIHubPage() {
   const [regime, setRegime] = useState<RegimeState>('NEUTRAL');
@@ -88,7 +78,7 @@ export default function AIHubPage() {
 
           <main className="flex-1 min-w-0 overflow-auto">
             {supabaseWarning && <DevelopmentBanner message={supabaseWarning} />}
-            <AIHub />
+            <AIIntelTab />
           </main>
         </div>
       </div>

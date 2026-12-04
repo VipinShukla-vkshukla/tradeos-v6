@@ -19,7 +19,7 @@ import { BrainEngineTab } from '@/components/tabs/BrainEngineTab';
 import { AIIntelTab } from '@/components/tabs/AIIntelTab';
 import { DataManagementTab } from '@/components/tabs/DataManagementTab';
 
-function DevelopmentBanner({ message }: { message: string }) {
+export function DevelopmentBanner({ message }: { message: string }) {
   return (
     <div className="mb-4 rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5 text-xs text-warning">
       {message}
