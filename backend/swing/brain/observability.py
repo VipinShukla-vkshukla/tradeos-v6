@@ -179,12 +179,12 @@ def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bo
             "engines": engine_summaries,
             "recent_decisions": [
                 {
-                    "engine": d.get("engine"),
-                    "action": d.get("action"),
-                    "reason": d.get("reason"),
-                    "applied_at": d.get("applied_at"),
-                    "net_r_improvement": d.get("proposal", {}).get("net_r_improvement", 0) if d.get("proposal") else 0,
-                    "confidence": d.get("proposal", {}).get("confidence", 0) if d.get("proposal") else 0,
+                    "engine": d.engine if hasattr(d, 'engine') else d.get("engine"),
+                    "action": d.action if hasattr(d, 'action') else d.get("action"),
+                    "reason": d.reason if hasattr(d, 'reason') else d.get("reason"),
+                    "applied_at": d.applied_at if hasattr(d, 'applied_at') else d.get("applied_at"),
+                    "net_r_improvement": d.proposal.net_r_improvement if hasattr(d, 'proposal') and d.proposal else (d.get("proposal", {}).get("net_r_improvement", 0) if d.get("proposal") else 0),
+                    "confidence": d.proposal.confidence if hasattr(d, 'proposal') and d.proposal else (d.get("proposal", {}).get("confidence", 0) if d.get("proposal") else 0),
                 }
                 for d in decisions
             ],

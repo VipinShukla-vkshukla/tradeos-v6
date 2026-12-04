@@ -269,6 +269,26 @@ def step_refresh_priors_daily():
     logger.info(f"Daily prior refresh: {result}")
     return {"ok": True, "result": result}
 
+
+def step_coordinator_cycle():
+    """
+    Run the Engine Intelligence Coordinator cycle.
+    Evaluates pending optimization proposals against 11 validation gates.
+    Applies APPROVED proposals to ENGINE_INTELLIGENCE_v2 atomically.
+    
+    Runs after prior refresh so the latest closed positions are available
+    for any gate calculations that need recent trade data.
+    
+    Runs weekly optimization on the configured optimization day (default: Saturday).
+    """
+    from swing.brain.engine_coordinator import run_coordinator_cycle
+    from config import today_ist
+    optimization_day = cfg_int("coordinator_optimization_day", 5)  # 0=Mon, 5=Sat, 6=Sun
+    run_optimization = (today_ist().weekday() == optimization_day)
+    result = run_coordinator_cycle(run_optimization=run_optimization)
+    logger.info(f"Coordinator cycle: {result.get('applied', 0)} applied, {result.get('rejected', 0)} rejected")
+    return {"ok": True, "result": result}
+
 def step_score_allocator():
     """
     Score every allocation verdict — taken, deferred and declined.
@@ -469,7 +489,8 @@ def get_phase2_steps():
         ("28_resolve_outcomes",    step_resolve_outcomes,    False),  # full-field priors: score every plan
         ("28a_resolve_intraday",   step_resolve_intraday_outcomes, False),  # intraday evidence: no longer daemon-only
         ("28b_refresh_priors",     step_refresh_priors_daily,    False),  # daily prior refresh from closed positions
-        ("28c_score_allocator",    step_score_allocator,     False),  # promotion evidence: score every verdict
+        ("28c_coordinator_cycle",  step_coordinator_cycle,       False),  # evaluate proposals with 11 gates
+        ("28d_score_allocator",    step_score_allocator,     False),  # promotion evidence: score every verdict
         ("29_storage_rolloff",     step_storage_rolloff,     False),  # LAST: archive history, never fatal
     ]
 

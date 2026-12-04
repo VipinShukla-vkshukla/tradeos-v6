@@ -25,6 +25,8 @@ google-generativeai==0.8.1
 # Phase 1 — ML fallback
 scikit-learn==1.5.1
 joblib==1.4.2
+optuna==4.0.0
+pyarrow==18.1.0
 
 # Phase 1 — Web scraping fallback
 beautifulsoup4==4.12.3

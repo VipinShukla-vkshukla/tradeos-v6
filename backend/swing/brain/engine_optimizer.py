@@ -509,7 +509,10 @@ def optimize_engine(engine: str, n_trials: int = 100) -> EngineProposal:
     # Load current intelligence
     intelligence = load_intelligence()
     engine_intel = intelligence.get("engines", {}).get(engine, {})
-    current_params = {p: v.get("value") for p, v in engine_intel.get("entry_params", {}).items()}
+    current_params = {}
+    entry_params = engine_intel.get("entry_params", {})
+    if isinstance(entry_params, dict):
+        current_params = {p: v.get("value") if isinstance(v, dict) else v for p, v in entry_params.items()}
     
     # Load historical signals
     end_date = today_ist()

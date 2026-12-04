@@ -117,12 +117,12 @@ class EngineExitAgent(EngineAgentBase):
         for t in trades:
             engine = t.get("engine") or t.get("source")
             regime = t.get("regime_at_entry") or "NEUTRAL"
-            atr_pct = t.get("atr_at_entry", 0)
+            atr_pct = t.get("atr_at_entry") or 0
             
             # Determine vol bucket
             vol_bucket = "medium"
             for low, high, label in self.VOL_BUCKETS:
-                if low <= atr_pct < high:
+                if atr_pct is not None and low <= atr_pct < high:
                     vol_bucket = label
                     break
             

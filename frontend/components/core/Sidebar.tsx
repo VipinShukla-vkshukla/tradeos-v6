@@ -25,6 +25,12 @@ const NAV_ITEMS: { id: string; label: string; icon: React.ElementType }[] = [
   { id: 'data-management', label: 'Data Management',  icon: Database },
 ];
 
+const ROUTE_ITEMS: { href: string; label: string; icon: React.ElementType }[] = [
+  { href: '/ai-hub',       label: 'AI Hub',           icon: Cpu },
+  { href: '/health',       label: 'Health',           icon: HeartPulse },
+  { href: '/control',      label: 'Control Room',     icon: SlidersHorizontal },
+];
+
 export function Sidebar({ intradayLive = false }: { intradayLive?: boolean }) {
   const activeTabId = useLayoutStore((s) => s.activeTabId);
   const setActiveTab = useLayoutStore((s) => s.setActiveTab);
@@ -68,18 +74,14 @@ export function Sidebar({ intradayLive = false }: { intradayLive?: boolean }) {
 
       <div className="h-px bg-border mx-3 my-2" />
       <div className="flex flex-col gap-0.5">
-        <Link href="/health" className={cn(
-          'flex items-center gap-2.5 mx-2 px-2.5 py-2 rounded-lg text-sm transition-colors',
-          pathname === '/health' ? 'bg-primary/10 text-foreground shadow-[inset_2px_0_0_var(--accent-primary)]'
-                                  : 'text-muted-foreground hover:text-foreground hover:bg-white/5')}>
-          <HeartPulse className="h-4 w-4 shrink-0" />Health
-        </Link>
-        <Link href="/control" className={cn(
-          'flex items-center gap-2.5 mx-2 px-2.5 py-2 rounded-lg text-sm transition-colors',
-          pathname === '/control' ? 'bg-primary/10 text-foreground shadow-[inset_2px_0_0_var(--accent-primary)]'
-                                   : 'text-muted-foreground hover:text-foreground hover:bg-white/5')}>
-          <SlidersHorizontal className="h-4 w-4 shrink-0" />Control Room
-        </Link>
+        {ROUTE_ITEMS.map(({ href, label, icon: Icon }) => (
+          <Link key={href} href={href} className={cn(
+            'flex items-center gap-2.5 mx-2 px-2.5 py-2 rounded-lg text-sm transition-colors',
+            pathname === href ? 'bg-primary/10 text-foreground shadow-[inset_2px_0_0_var(--accent-primary)]'
+                                : 'text-muted-foreground hover:text-foreground hover:bg-white/5')}>
+            <Icon className="h-4 w-4 shrink-0" />{label}
+          </Link>
+        ))}
       </div>
     </nav>
   );

@@ -160,7 +160,7 @@ class EngineEntryAgent(EngineAgentBase):
         zone_arms = {k: v for k, v in arm_probs.items() if k.startswith("zone_")}
         ptrigger_arms = {k: v for k, v in arm_probs.items() if k.startswith("p_trigger_")}
         
-        best_zone = max(zone_arms, key=zone_probs.get) if zone_arms else "zone_normal"
+        best_zone = max(zone_arms, key=zone_arms.get) if zone_arms else "zone_normal"
         best_ptrigger = max(ptrigger_arms, key=ptrigger_arms.get) if ptrigger_arms else "p_trigger_medium"
         
         # Map to actual parameter values
@@ -198,15 +198,17 @@ class EngineEntryAgent(EngineAgentBase):
         
         return {
             "recommended": recommended,
-            "arm_stats": {k: {"pulls": v["pulls"], "avg_reward": v["reward_sum"]/max(1,v["pulls"])} 
+            "arm_stats": {k: {"pulls": v["pulls"], "avg_reward": v.get("reward_sum", 0.0)/max(1,v["pulls"])} 
                           for k, v in arms.items()},
         }
     
     def _determine_arm(self, setup: dict) -> str:
         """Determine which bandit arm this setup corresponds to."""
         # Zone arm based on zone width relative to ATR
-        zone_width = setup.get("zone_high", 0) - setup.get("zone_low", 0)
-        atr_pct = setup.get("atr_pct", 1.0)
+        zone_high = setup.get("zone_high") or 0
+        zone_low = setup.get("zone_low") or 0
+        zone_width = zone_high - zone_low
+        atr_pct = setup.get("atr_pct") or 1.0
         zone_atr_ratio = zone_width / atr_pct if atr_pct > 0 else 1.0
         
         if zone_atr_ratio < 0.8:
@@ -217,7 +219,7 @@ class EngineEntryAgent(EngineAgentBase):
             zone_arm = "zone_normal"
         
         # p_trigger arm based on confidence
-        confidence = setup.get("confidence", 0.5)
+        confidence = setup.get("confidence") or 0.5
         if confidence < 0.4:
             ptrigger_arm = "p_trigger_low"
         elif confidence > 0.7:

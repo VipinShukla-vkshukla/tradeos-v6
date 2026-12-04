@@ -105,17 +105,17 @@ class EngineRegimeEmbeddingAgent(EngineAgentBase):
             if regime_row:
                 r = regime_row[0]
                 features.update({
-                    "nifty_5d_chg_pct": float(r.get("nifty_5d_chg_pct", 0)),
-                    "nifty_20d_chg_pct": float(r.get("nifty_20d_chg_pct", 0)),
-                    "above_200dma_pct": float(r.get("above_200dma_pct", 50)),
-                    "advance_decline_ratio": float(r.get("advance_decline_ratio", 1)),
-                    "vix": float(r.get("india_vix", 15)),
+                    "nifty_5d_chg_pct": float(r.get("nifty_5d_chg_pct") or 0),
+                    "nifty_20d_chg_pct": float(r.get("nifty_20d_chg_pct") or 0),
+                    "above_200dma_pct": float(r.get("above_200dma_pct") or 50),
+                    "advance_decline_ratio": float(r.get("advance_decline_ratio") or 1),
+                    "vix": float(r.get("india_vix") or 15),
                 })
             
             # Sector breadth
             sector_row = sb.table("sector_strength").select("*").order("date", desc=True).limit(1).execute().data
             if sector_row:
-                breadths = [float(s.get("breadth_pct", 50)) for s in sector_row]
+                breadths = [float(s.get("breadth_pct") or 50) for s in sector_row]
                 features["sector_breadth_avg"] = np.mean(breadths) if breadths else 50
                 features["sector_dispersion"] = np.std(breadths) if len(breadths) > 1 else 10
             
@@ -124,10 +124,10 @@ class EngineRegimeEmbeddingAgent(EngineAgentBase):
             if fii_row:
                 r = fii_row[0]
                 features.update({
-                    "fii_net_20d": float(r.get("fii_net_20d", 0)),
-                    "dii_net_20d": float(r.get("dii_net_20d", 0)),
-                    "fii_net_5d": float(r.get("fii_net_5d", 0)),
-                    "dii_net_5d": float(r.get("dii_net_5d", 0)),
+                    "fii_net_20d": float(r.get("fii_net_20d") or 0),
+                    "dii_net_20d": float(r.get("dii_net_20d") or 0),
+                    "fii_net_5d": float(r.get("fii_net_5d") or 0),
+                    "dii_net_5d": float(r.get("dii_net_5d") or 0),
                 })
             
             # Intraday microstructure
@@ -135,9 +135,9 @@ class EngineRegimeEmbeddingAgent(EngineAgentBase):
             if intraday_row:
                 r = intraday_row[0]
                 features.update({
-                    "total_volume_ratio": float(r.get("volume_ratio", 1)),
-                    "delivery_pct": float(r.get("delivery_pct", 50)),
-                    "adv_vol_ratio": float(r.get("adv_vol_ratio", 1)),
+                    "total_volume_ratio": float(r.get("total_volume_ratio") or 1),
+                    "delivery_pct": float(r.get("delivery_pct") or 50),
+                    "adv_vol_ratio": float(r.get("adv_vol_ratio") or 1),
                 })
             
             # Fill missing with defaults
@@ -223,7 +223,8 @@ class EngineRegimeEmbeddingAgent(EngineAgentBase):
                 np.random.seed(hash(engine) % 2**32)
                 projection_weights[engine] = np.random.randn(self.EMBED_DIM, 5) * 0.1  # 5 regime weights
             
-            W = projection_weights[engine]
+            # Ensure W is a numpy array (may be a list if loaded from JSON)
+            W = np.asarray(projection_weights[engine], dtype=float)
             
             # Project: embedding (32,) @ W (32, 5) -> logits (5,)
             logits = embedding @ W
@@ -238,7 +239,7 @@ class EngineRegimeEmbeddingAgent(EngineAgentBase):
             }
         
         # Save updated projection weights
-        meta["regime_embedding_weights"] = {k: v.tolist() for k, v in projection_weights.items()}
+        meta["regime_embedding_weights"] = {k: np.asarray(v).tolist() for k, v in projection_weights.items()}
         intel["meta"] = meta
         self._save_intelligence(intel)
         
