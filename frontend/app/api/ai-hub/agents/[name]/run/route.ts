@@ -1,5 +1,12 @@
 import { NextResponse } from 'next/server';
-import { getSupabaseServer } from '@/lib/supabaseServer';
+import { createClient } from '@supabase/supabase-js';
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+const supabase = supabaseUrl && supabaseAnonKey 
+  ? createClient(supabaseUrl, supabaseAnonKey)
+  : null;
 
 const AGENT_MAP: Record<string, string> = {
   'engine_exit_agent': 'engine_exit_agent',
@@ -10,6 +17,14 @@ const AGENT_MAP: Record<string, string> = {
   'engine_drift_sentinel': 'engine_drift_sentinel',
   'engine_data_quality': 'engine_data_quality',
   'engine_portfolio_constraints': 'engine_portfolio_constraints',
+  'engine_global_macro': 'engine_global_macro',
+  'engine_discovery': 'engine_discovery',
+  'engine_news_sentiment': 'engine_news_sentiment',
+  'engine_fixed_cost_amortization': 'engine_fixed_cost_amortization',
+  'engine_execution_shortfall': 'engine_execution_shortfall',
+  'engine_expiry_calendar': 'engine_expiry_calendar',
+  'engine_kelly_sizing': 'engine_kelly_sizing',
+  'engine_capital_recycling': 'engine_capital_recycling',
 };
 
 export async function POST(
@@ -27,12 +42,16 @@ export async function POST(
       );
     }
 
-    const sb = getSupabaseServer();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: 'Supabase not configured' },
+        { status: 500 }
+      );
+    }
     
-    // Trigger agent run by updating its last_run to force a check
-    // In a real implementation, this would trigger the agent via a queue or direct call
-    // For now, we just update the heartbeat to mark it as "needs run"
-    const { error } = await sb
+    // Trigger agent run by updating its heartbeat
+    // The actual agent runner picks up 'pending' status on its next cycle
+    const { error } = await supabase
       .from('agent_heartbeats')
       .upsert({
         agent_name: AGENT_MAP[agentKey],
@@ -51,7 +70,7 @@ export async function POST(
 
     return NextResponse.json({ 
       success: true, 
-      message: `Agent ${name} triggered` 
+      message: `Agent ${name} triggered. Will run on next cycle.` 
     });
   } catch (error) {
     console.error('Agent run error:', error);
