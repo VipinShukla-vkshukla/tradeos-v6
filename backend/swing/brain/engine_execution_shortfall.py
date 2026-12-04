@@ -110,11 +110,11 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
         rows = sb.table("allocation_decisions").select(
             "id, symbol, framework, source, direction, entry_price, "
             "decision_price, fill_price, fill_qty, risk_per_share, "
-            "verdict, created_at, regime_bucket, regime_at_decision"
+            "verdict, decided_at, regime_bucket, regime_at_decision"
         ).eq("verdict", "TAKE")\
          .not_.is_("fill_price", "null")\
-         .gte("created_at", since)\
-         .order("created_at", desc=True)\
+         .gte("decided_at", since)\
+         .order("decided_at", desc=True)\
          .limit(500)\
          .execute().data or []
         
@@ -168,7 +168,7 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
                     "shortfall_r": round(shortfall_r, 6),
                     "risk_per_share": risk_per_share,
                     "fill_qty": fill.get("fill_qty"),
-                    "timestamp": fill.get("created_at"),
+                    "timestamp": fill.get("decided_at"),
                 })
                 
             except Exception as e:

@@ -166,11 +166,11 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
         # Get recent TAKE verdicts from allocation_decisions
         since = (datetime.now() - timedelta(hours=2)).isoformat()
         verdicts = sb.table("allocation_decisions").select(
-            "id, symbol, framework, engine, direction, entry_price, "
-            "stop_loss, target_price, quantity, risk_per_share, "
-            "edge, verdict, regime_bucket, created_at"
+            "id, symbol, framework, source, direction, entry_price, "
+            "decision_price, fill_price, fill_qty, risk_per_share, "
+            "edge, verdict, regime_bucket, decided_at"
         ).eq("verdict", "TAKE")\
-         .gte("created_at", (datetime.now() - timedelta(hours=2)).isoformat())\
+         .gte("decided_at", (datetime.now() - timedelta(hours=2)).isoformat())\
          .order("edge", desc=True)\
          .limit(50)\
          .execute().data or []
@@ -184,7 +184,7 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
                 "id": v["id"],
                 "symbol": v.get("symbol"),
                 "framework": v.get("framework"),
-                "engine": v.get("engine"),
+                "engine": v.get("source"),  # source is the engine/family column
                 "direction": v.get("direction", "LONG"),
                 "entry_price": float(v.get("entry_price", 0) or 0),
                 "stop_loss": float(v.get("stop_loss", 0) or 0),
@@ -193,7 +193,7 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
                 "risk_per_share": float(v.get("risk_per_share", 0) or 0),
                 "edge_r": float(v.get("edge", 0) or 0),
                 "regime_bucket": v.get("regime_bucket"),
-                "created_at": v.get("created_at"),
+                "created_at": v.get("decided_at"),
             })
         
         return proposals

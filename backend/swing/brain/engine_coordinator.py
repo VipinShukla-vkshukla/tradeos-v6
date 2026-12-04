@@ -434,7 +434,7 @@ def _check_allocator_beats_greedy() -> bool:
         rows = safe_query(
             sb.table("allocation_decisions").select(
                 "verdict, edge, greedy_edge"
-            ).gte("created_at", since),
+            ).gte("decided_at", since),
             default=[]
         )
         

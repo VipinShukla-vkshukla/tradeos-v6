@@ -138,7 +138,7 @@ class EngineKellySizingAgent(EngineAgentBase):
             since = (datetime.now() - timedelta(days=90)).isoformat()
             rows = sb.table("allocation_decisions").select(
                 "verdict, edge, greedy_edge"
-            ).gte("created_at", since).execute().data or []
+            ).gte("decided_at", since).execute().data or []
             
             if not rows:
                 return False
