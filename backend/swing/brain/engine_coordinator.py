@@ -41,6 +41,9 @@ from swing.brain.engine_entry_agent import EngineEntryAgent
 from swing.brain.engine_param_adapter import EngineParamAdapter
 from swing.brain.engine_regime_embedding import EngineRegimeEmbeddingAgent
 from swing.brain.engine_risk_budget import EngineRiskBudgetAgent
+from swing.brain.engine_drift_sentinel import EngineDriftSentinel
+from swing.brain.engine_data_quality import EngineDataQualityAgent
+from swing.brain.engine_portfolio_constraints import EnginePortfolioConstraintsAgent
 
 
 # ════════════════════════════════════════════════════════════════════════════════
@@ -310,17 +313,22 @@ def write_engine_intelligence_context(intelligence: dict, decisions: list) -> bo
 def evaluate_proposal(proposal: EngineProposal, intelligence: dict) -> CoordinatorDecision:
     """
     Evaluate a single engine proposal and make decision.
+    Runs all 11 validation gates.
     """
     engine = proposal.engine
-    gate_results = proposal.gate_details
+    
+    # Run 11 validation gates
+    gate_results = validate_proposal_gates(proposal, intelligence)
+    proposal.gate_details = gate_results["details"]  # Update with gate details
+    proposal.gates_passed = gate_results["passed"]
     
     # Decision logic
-    if proposal.gates_passed:
+    if gate_results["passed"]:
         # All gates passed — APPLY
         return CoordinatorDecision(
             engine=engine,
             action="APPLY",
-            reason=f"All gates passed. Net R improvement: {proposal.net_r_improvement:+.4f}, "
+            reason=f"All 11 gates passed. Net R improvement: {proposal.net_r_improvement:+.4f}, "
                    f"Confidence: {proposal.confidence:.0%}, "
                    f"Val: {proposal.backtest_results[0].net_r_val:+.4f}, "
                    f"Holdout: {proposal.backtest_results[0].net_r_holdout:+.4f}",
@@ -329,11 +337,11 @@ def evaluate_proposal(proposal: EngineProposal, intelligence: dict) -> Coordinat
         )
     else:
         # Gates failed — REJECT with specific failures
-        failures = gate_results.get("failures", [])
+        failures = gate_results["failures"]
         return CoordinatorDecision(
             engine=engine,
             action="REJECT",
-            reason=f"Gates failed: {', '.join(failures)}. "
+            reason=f"Gates failed ({len(failures)}): {', '.join(failures)}. "
                    f"Net R val: {proposal.backtest_results[0].net_r_val:+.4f}, "
                    f"Holdout: {proposal.backtest_results[0].net_r_holdout:+.4f}",
             proposal=proposal,
@@ -391,13 +399,18 @@ def run_continuous_agents(intelligence: dict) -> dict:
     """
     results = {}
     
-    # Initialize agents
+    # Initialize agents - Week 1 + Week 2 agents
     agents = {
+        # Week 1 agents
         "exit_agent": EngineExitAgent(),
         "entry_agent": EngineEntryAgent(),
         "param_adapter": EngineParamAdapter(),
         "regime_embedding": EngineRegimeEmbeddingAgent(),
         "risk_budget": EngineRiskBudgetAgent(),
+        # Week 2 agents
+        "drift_sentinel": EngineDriftSentinel(),
+        "data_quality": EngineDataQualityAgent(),
+        "portfolio_constraints": EnginePortfolioConstraintsAgent(),
     }
     
     agent_results = {}
@@ -456,13 +469,13 @@ def integrate_agent_results(intelligence: dict, agent_results: dict) -> int:
 
 def run_coordinator_cycle() -> dict:
     """
-    Main coordinator cycle:
-    1. Run continuous agents (Exit, Entry, Param, Regime, Risk)
-    2. Run weekly optimization (gets all proposals)
-    3. Evaluate each proposal
-    4. Apply APPROVED proposals
-    5. Save updated intelligence
-    6. Log to brain_proposals
+    Main coordinator cycle (Week 2):
+    1. Run continuous agents (Exit, Entry, Param, Regime, Risk, Drift, Data Quality, Portfolio Constraints)
+    2. Run data quality checks (pre-optimization gate)
+    3. Run weekly optimization (gets all proposals)
+    4. Evaluate each proposal with 11 validation gates
+    5. Apply APPROVED proposals
+    6. Save updated intelligence
     7. Write ai_context
     8. Send Telegram alert
     """
@@ -471,29 +484,63 @@ def run_coordinator_cycle() -> dict:
         logger.info("Engine Intelligence System DISABLED via config (engine_intelligence_enabled=false)")
         return {"status": "disabled", "reason": "engine_intelligence_enabled=false"}
     
+    # Week 2 config flags (default to safe values)
+    use_intelligence_exit = cfg_bool("use_intelligence_exit", False)
+    use_intelligence_sizing = cfg_bool("use_intelligence_sizing", False)
+    use_intelligence_regime = cfg_bool("use_intelligence_regime", False)
+    use_intelligence_all = cfg_bool("use_intelligence_all", False)
+    
     logger.info("=" * 60)
-    logger.info("ENGINE COORDINATOR CYCLE STARTED")
+    logger.info("ENGINE COORDINATOR CYCLE STARTED (Week 2)")
     logger.info("=" * 60)
+    logger.info(f"Config flags: exit={use_intelligence_exit}, sizing={use_intelligence_sizing}, "
+                f"regime={use_intelligence_regime}, all={use_intelligence_all}")
     
     # Load current intelligence
     intelligence = load_intelligence()
     
     # ── PHASE 1: Run continuous agents ────────────────────────────────────────
-    logger.info("Phase 1: Running continuous agents...")
+    logger.info("Phase 1: Running continuous agents (Week 1 + Week 2)...")
     agent_results = run_continuous_agents(intelligence)
     integrate_agent_results(intelligence, agent_results)
     
     # Reload intelligence after agent updates
     intelligence = load_intelligence()
     
-    # ── PHASE 2: Run weekly optimization ──────────────────────────────────────
-    logger.info("Phase 2: Running weekly optimization...")
+    # ── PHASE 2: Data Quality Gate (pre-optimization) ─────────────────────────
+    logger.info("Phase 2: Running data quality checks...")
+    dq_agent = EngineDataQualityAgent()
+    dq_result = dq_agent.run_once()
+    if dq_result.get("status") == "success" and not dq_result.get("overall_pass", True):
+        logger.warning(f"Data quality checks failed: {dq_result.get('engines_failed', 0)} engines failed")
+        # In Week 2, we log but don't block (configurable)
+        if cfg_bool("data_quality_block_on_fail", False):
+            logger.error("Data quality gate BLOCKED optimization")
+            return {"status": "blocked", "reason": "data_quality_gate_failed", "details": dq_result}
+    agent_results["data_quality"] = dq_result
+    
+    # ── PHASE 3: Drift Sentinel Check ─────────────────────────────────────────
+    logger.info("Phase 3: Running drift sentinel...")
+    drift_agent = EngineDriftSentinel()
+    drift_result = drift_agent.run_once()
+    if drift_result.get("status") == "success":
+        if drift_result.get("quarantines", 0) > 0:
+            logger.warning(f"Drift Sentinel quarantined {drift_result['quarantines']} engines")
+        if drift_result.get("retirements", 0) > 0:
+            logger.warning(f"Drift Sentinel retired {drift_result['retirements']} engines")
+    agent_results["drift_sentinel"] = drift_result
+    
+    # Reload intelligence after agent updates
+    intelligence = load_intelligence()
+    
+    # ── PHASE 4: Run weekly optimization ──────────────────────────────────────
+    logger.info("Phase 4: Running weekly optimization...")
     opt_result = run_weekly_optimization()
     proposals = opt_result["proposals"]
     summary = opt_result["summary"]
     
-    # ── PHASE 3: Evaluate proposals ───────────────────────────────────────────
-    logger.info("Phase 3: Evaluating proposals...")
+    # ── PHASE 5: Evaluate proposals with 11 gates ─────────────────────────────
+    logger.info("Phase 5: Evaluating proposals with 11 validation gates...")
     decisions = []
     applied_count = 0
     rejected_count = 0
@@ -544,19 +591,19 @@ def run_coordinator_cycle() -> dict:
             else:
                 deferred_count += 1
     
-    # ── PHASE 4: Save updated intelligence ────────────────────────────────────
+    # ── PHASE 6: Save updated intelligence ────────────────────────────────────
     if applied_count > 0:
         if save_intelligence(intelligence):
             logger.success(f"Saved updated ENGINE_INTELLIGENCE_v2 with {applied_count} changes")
         else:
             logger.error("Failed to save intelligence")
     
-    # ── PHASE 5: Write ai_context ─────────────────────────────────────────────
+    # ── PHASE 7: Write ai_context ─────────────────────────────────────────────
     write_engine_intelligence_context(intelligence, decisions)
     
-    # ── PHASE 6: Send Telegram alert ──────────────────────────────────────────
+    # ── PHASE 8: Send Telegram alert ──────────────────────────────────────────
     alert_lines = [
-        f"🧠 <b>ENGINE COORDINATOR CYCLE COMPLETE</b> — {date.today()}",
+        f"🧠 <b>ENGINE COORDINATOR CYCLE COMPLETE (Week 2)</b> — {date.today()}",
         f"✅ Applied: {applied_count} | ❌ Rejected: {rejected_count} | ⏸️ Deferred: {deferred_count}",
         f"📈 Total Net R Improvement: {summary['total_net_r_improvement']:+.4f}",
         "",
@@ -582,7 +629,7 @@ def run_coordinator_cycle() -> dict:
     
     # Add agent status summary
     alert_lines.append("")
-    alert_lines.append("🤖 <b>CONTINUOUS AGENTS STATUS</b>")
+    alert_lines.append("🤖 <b>CONTINUOUS AGENTS STATUS (Week 1 + Week 2)</b>")
     for name, result in agent_results.items():
         status_emoji = "✅" if result.get("status") == "success" else "❌"
         alert_lines.append(f"  {status_emoji} {name}: {result.get('status', 'unknown')}")
