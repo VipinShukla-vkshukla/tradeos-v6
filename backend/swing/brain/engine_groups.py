@@ -291,14 +291,28 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
         # Use correct table based on framework
         if engine in INTRADAY_ENGINES:
             # Intraday: use intraday_setups
-            rows = sb.table("intraday_setups").select("trade_date,outcome_pct").eq("strategy", engine).gte("trade_date", str(start_date)).lte("trade_date", str(end_date)).execute().data
+            rows = (sb.table("intraday_setups")
+                      .select("trade_date,outcome_pct")
+                      .eq("strategy", engine)
+                      .gte("trade_date", str(start_date))
+                      .lte("trade_date", str(end_date))
+                      .limit(1000)
+                      .execute().data)
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_pct") is not None:
                     daily[r["trade_date"]].append(float(r["outcome_pct"]))
         else:
             # Swing: use signal_output_daily
-            rows = sb.table("signal_output_daily").select("date,outcome_return_pct").eq("strategy_source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+            # `strategy` is the engine column on signal_output_daily (strategy_source
+            # is never-populated — see allocation/scoring.py line 908-909)
+            rows = (sb.table("signal_output_daily")
+                      .select("date,outcome_return_pct")
+                      .eq("strategy", engine)
+                      .gte("date", str(start_date))
+                      .lte("date", str(end_date))
+                      .limit(1000)
+                      .execute().data)
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_return_pct") is not None:

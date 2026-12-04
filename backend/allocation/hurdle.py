@@ -696,7 +696,8 @@ def _empirical_base(bucket: str, framework: str, sb=None
                       .select("symbol,edge,framework,regime_bucket,trade_date,repeat_count")
                       .eq("framework", fw)
                       .gte("trade_date", since)
-                      .not_.is_("edge", "null"))
+                      .not_.is_("edge", "null")
+                      .order("trade_date", desc=False))
 
         # PAGED, NOT .limit(4000). A single request asking for 4000 rows still
         # gets at most 1000 back — PostgREST's own server-side cap, which a
