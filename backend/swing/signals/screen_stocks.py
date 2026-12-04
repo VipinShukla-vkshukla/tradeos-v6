@@ -86,6 +86,12 @@ from swing.signals.engine_params import (
     get_rvs_params, get_sec_params,
     get_regime_weight, ENGINE_PARAM_SPACES,
 )
+from swing.signals.regime_alignment import (
+    get_unified_regime, get_engine_regime_weight_unified,
+    get_regime_aligned_engines, compute_regime_weighted_score,
+    filter_engines_by_regime, detect_regime_transition,
+    get_regime_transition_action,
+)
 
 # ── Config defaults (overridable via system_config) ────────────────────────────
 MAX_SYMBOLS          = 30     # top N to write to master_shortlist
@@ -118,30 +124,21 @@ WRITE_ALL_QUALIFIED  = True   # True = write all to msl_computed | False = write
 def get_regime_engine_weights() -> dict:
     """
     Load engine weights from ENGINE_INTELLIGENCE_v2.
-    Combines group-level weights with per-engine overrides.
+    Uses unified regime alignment for consistent weights across swing/intraday.
     """
-    from swing.signals.engine_registry import load_intelligence, ENGINE_GROUPS, ENGINE_REGIME_MAP
-    
-    intelligence = load_intelligence()
-    engines = intelligence.get("engines", {})
-    groups = intelligence.get("groups", ENGINE_GROUPS)
-    
-    # Build weights from group-level + per-engine overrides
+    # Use the unified regime alignment module for consistent weights
     weights = {}
     for regime in ("TRENDING", "RISK ON", "NEUTRAL", "RECOVERING", "RISK OFF"):
         weights[regime] = {}
-        
-        # Start with group-level weights
-        for group, info in groups.items():
-            group_weights = info.get("regime_weights", {})
-            group_weight = group_weights.get(regime, 1.0)
-            for eng in info.get("engines", []):
-                weights[regime][eng] = group_weight
-        
-        # Override with per-engine regime weights
-        for eng, reg_weights in ENGINE_REGIME_MAP.items():
-            if regime in reg_weights:
-                weights[regime][eng] = reg_weights[regime]
+        # Get all runnable engines with their regime weights
+        aligned = get_regime_aligned_engines("SWING", regime)
+        for eng, weight in aligned.items():
+            weights[regime][eng] = weight
+        # Also include intraday engines for completeness
+        aligned_intra = get_regime_aligned_engines("INTRADAY", regime)
+        for eng, weight in aligned_intra.items():
+            if eng not in weights[regime]:
+                weights[regime][eng] = weight
     
     return weights
 
@@ -358,15 +355,26 @@ def load_data(sb, today: str) -> dict:
 
 
 def resolve_regime(regime: dict) -> str:
+    """
+    Resolve regime using unified regime alignment.
+    Supports both swing (manual/ML) and intraday regimes with seamless mapping.
+    """
     from datetime import datetime, timezone
+    
+    # Get unified regime (handles both swing and intraday)
+    unified = get_unified_regime()
+    
+    # Get ML prediction from regime dict (for backward compatibility)
     manual    = regime.get("regime", "NEUTRAL")
     predicted = regime.get("predicted_regime")
     pred_conf = regime.get("regime_confidence")
     pred_at   = regime.get("regime_predicted_at")
-    ML_CONFIDENCE_THRESHOLD = 0.65  # ML must be >=65% confident to override manual
-
-    if predicted and pred_at:
+    ML_CONFIDENCE_THRESHOLD = 0.65
+    
+    # If ML prediction is available and confident, consider override
+    if predicted and regime.get("regime_predicted_at"):
         try:
+            pred_at = regime["regime_predicted_at"]
             if isinstance(pred_at, str):
                 pred_dt = datetime.fromisoformat(pred_at.replace("Z", "+00:00"))
             else:
@@ -376,24 +384,27 @@ def resolve_regime(regime: dict) -> str:
             is_fresh = (datetime.now(timezone.utc) - pred_dt).total_seconds() < 86400
         except Exception:
             is_fresh = False
-
+        
         if is_fresh:
             conf = float(pred_conf) if pred_conf is not None else 0.0
-            if conf >= ML_CONFIDENCE_THRESHOLD:
+            if conf >= 0.65:
                 if predicted != manual:
                     logger.warning(
                         f"  Regime override: ML={predicted} ({conf:.0%}) "
                         f"replaces manual={manual}"
                     )
-                return predicted
+                # Map intraday prediction to swing regime if needed
+                from swing.signals.regime_alignment import INTRADAY_TO_SWING_REGIME
+                return INTRADAY_TO_SWING_REGIME.get(predicted, predicted)
             else:
                 if predicted != manual:
                     logger.warning(
-                        f"  Regime disagreement: ML={predicted} ({conf:.0%}) vs "
-                        f"manual={manual} — ML confidence below "
-                        f"{ML_CONFIDENCE_THRESHOLD:.0%}, keeping manual={manual}"
+                        f"  Regime disagreement: ML={predicted} vs "
+                        f"manual={manual} — keeping manual={manual}"
                     )
-    return manual
+    
+    # Return unified swing regime (primary for screening)
+    return unified["swing"]
 
 
 def get_event_action(symbol: str, sector: str, events: list, buffer_days: int = 2) -> str:
@@ -1978,7 +1989,24 @@ def main():
 
     stock_map   = data["stock_map"]
     sector_rank = data["sector_rank"]
-    regime_name = resolve_regime(data["regime"])
+    
+    # Use unified regime alignment
+    unified = get_unified_regime()
+    regime_name = unified["swing"]
+    
+    # Detect regime transition
+    transition = detect_regime_transition()
+    if transition:
+        action = get_regime_transition_action()
+        logger.warning(f"  ⚠️ Regime transition detected: {transition['from']} → {transition['to']} "
+                      f"(Action: {action['action']})")
+        if action['action'] != "MONITOR":
+            logger.warning(f"  📋 Recommended position adjustment: {action['recommended_position_adjustment']:+.0%}")
+
+    regime_name = unified["swing"]
+    logger.info(f"  Unified regime: swing={unified['swing']}, intraday={unified['intraday']}, "
+               f"mapped_intraday={unified['mapped_intraday_to_swing']}")
+
     asm_set     = data["asm_set"]
     fo_ban_set  = data["fo_ban_set"]
     event_rows  = data["event_rows"]
@@ -1991,7 +2019,7 @@ def main():
         strat_cfg = get_strategy_config()
     except Exception:
         pass
-
+    
     # config.get_strategy_config now normalises every row to a plain dict
     # (see _coerce_params). The local json.loads/isinstance shim that used to
     # live here handled only the string form, so when migration 004 turned
