@@ -20,10 +20,6 @@ CREATE TABLE IF NOT EXISTS agent_execution_log (
     duration_ms INTEGER,
     memory_mb NUMERIC,
     
-    -- Data lineage
-    data_sources JSONB,
-    data_quality_score NUMERIC,
-    
     -- Model/LLM specifics
     model_name TEXT,
     model_provider TEXT,
@@ -50,7 +46,7 @@ CREATE TABLE IF NOT EXISTS agent_execution_log (
     -- Custom metadata
     metadata JSONB,
     
-    -- Data lineage
+    -- Data lineage (single column, not duplicated)
     data_sources JSONB,
     data_quality_score NUMERIC
 );
@@ -161,7 +157,6 @@ CREATE TABLE IF NOT EXISTS model_inference_log (
     estimated_cost_usd NUMERIC,
     
     -- Context
-    trace_id TEXT,
     agent_name TEXT,
     model_version TEXT,
     
