@@ -161,13 +161,15 @@ class Allocator:
             self.refresh_priors()
         
         # Fetch closed positions from yesterday
+        # exit_date filter bounds this to one day's closes — no artificial
+        # limit needed; we need every closed position for an accurate prior.
         try:
             closed = (self.sb.table("closed_positions")
                         .select("symbol,framework,source,r_multiple,hold_days,"
                                 "entry_price,actual_qty,realized_pnl,"
                                 "entry_date,exit_date,direction")
                         .eq("exit_date", trade_date)
-                        .limit(500)
+                        .order("exit_date", desc=False)
                         .execute().data or [])
         except Exception as e:
             logger.warning(f"  daily prior refresh: failed to fetch closed positions ({e})")

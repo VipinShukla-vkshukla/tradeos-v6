@@ -291,12 +291,13 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
         # Use correct table based on framework
         if engine in INTRADAY_ENGINES:
             # Intraday: use intraday_setups
+            # Time window (days=60) already bounds the result set. No artificial
+            # limit — we need every row for an accurate correlation coefficient.
             rows = (sb.table("intraday_setups")
                       .select("trade_date,outcome_pct")
                       .eq("strategy", engine)
                       .gte("trade_date", str(start_date))
                       .lte("trade_date", str(end_date))
-                      .limit(1000)
                       .execute().data)
             daily = defaultdict(list)
             for r in rows:
@@ -304,14 +305,14 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
                     daily[r["trade_date"]].append(float(r["outcome_pct"]))
         else:
             # Swing: use signal_output_daily
-            # `strategy` is the engine column on signal_output_daily (strategy_source
-            # is never-populated — see allocation/scoring.py line 908-909)
+            # `strategy` is the engine column on signal_output_daily
+            # (strategy_source is never-populated — see allocation/scoring.py line 908-909)
+            # Time window already bounds the result set. No artificial limit.
             rows = (sb.table("signal_output_daily")
                       .select("date,outcome_return_pct")
                       .eq("strategy", engine)
                       .gte("date", str(start_date))
                       .lte("date", str(end_date))
-                      .limit(1000)
                       .execute().data)
             daily = defaultdict(list)
             for r in rows:
