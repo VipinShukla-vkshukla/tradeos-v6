@@ -12,7 +12,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ from loguru import logger
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from config import get_supabase, cfg_bool, cfg_int, cfg_float
+from config import get_supabase, cfg_bool, cfg_int, cfg, cfg_float
 
 
 @dataclass
@@ -82,9 +82,47 @@ class EngineAgentBase(ABC):
             return val
         return default
     
+    def _is_trading_time(self) -> bool:
+        """
+        Check if we're within NSE trading hours on a valid trading day.
+        Returns False on weekends, holidays, and outside 09:15-15:30 IST.
+        """
+        try:
+            from config import today_ist, IST
+            now = datetime.now(IST)
+            
+            # Weekend check
+            if now.weekday() >= 5:  # Saturday=5, Sunday=6
+                return False
+            
+            # Holiday check via system_config
+            today_str = today_ist().isoformat()
+            holiday = self.sb.table("system_config").select("value").eq("key", f"holiday_{today_str}").execute().data
+            if holiday and holiday[0].get("value") == "true":
+                return False
+            
+            # Trading hours: 09:15 - 15:30 IST
+            market_open = dt_time(9, 15)
+            market_close = dt_time(15, 30)
+            current_time = now.time()
+            
+            if current_time < market_open or current_time > market_close:
+                return False
+            
+            return True
+        except Exception:
+            # Fail open - if we can't determine, allow run (safer for debugging)
+            return True
+    
+    def _should_run_now(self) -> bool:
+        """Combined check: enabled + trading time."""
+        if not self._is_enabled():
+            return False
+        return self._is_trading_time()
+    
     # ══════════════════════════════════════════════════════════════════════════════
     # HEALTH TRACKING
-    # ══════════════════════════════════════════════════════════════════════════════
+    # ═════════════════════════════════════════════════════════════════════════════
     
     def _start_run(self) -> None:
         """Mark run start."""
@@ -235,11 +273,14 @@ class EngineAgentBase(ABC):
         pass
     
     def run_continuous(self) -> None:
-        """Run agent continuously on schedule."""
-        logger.info(f"{self.AGENT_NAME} starting continuous run (every {self.SCHEDULE_SECONDS}s)")
+        """Run agent continuously on schedule, only during trading hours."""
+        logger.info(f"{self.AGENT_NAME} starting continuous run (every {self.SCHEDULE_SECONDS}s, trading hours only)")
         while True:
             try:
-                self.run_once()
+                if self._should_run_now():
+                    self.run_once()
+                else:
+                    logger.debug(f"{self.AGENT_NAME}: outside trading hours, sleeping")
             except KeyboardInterrupt:
                 logger.info(f"{self.AGENT_NAME} stopped by user")
                 break

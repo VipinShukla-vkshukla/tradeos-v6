@@ -42,6 +42,8 @@ from swing.brain.engine_risk_budget import EngineRiskBudgetAgent
 from swing.brain.engine_drift_sentinel import EngineDriftSentinel
 from swing.brain.engine_data_quality import EngineDataQualityAgent
 from swing.brain.engine_portfolio_constraints import EnginePortfolioConstraintsAgent
+from swing.brain.engine_global_macro_agent import EngineGlobalMacroAgent
+from swing.brain.engine_discovery_agent import EngineDiscoveryAgent
 from swing.brain.observability import write_engine_intelligence_context
 
 # ═════════════════════════════════════════════════════════════════════════════════════════
@@ -306,6 +308,8 @@ def run_continuous_agents(intelligence: dict) -> dict:
         "drift_sentinel": EngineDriftSentinel(),
         "data_quality": EngineDataQualityAgent(),
         "portfolio_constraints": EnginePortfolioConstraintsAgent(),
+        "global_macro": EngineGlobalMacroAgent(),
+        "discovery": EngineDiscoveryAgent(),
     }
 
     agent_results = {}
