@@ -110,7 +110,7 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
         rows = sb.table("allocation_decisions").select(
             "id, symbol, framework, source, direction, entry_price, "
             "decision_price, fill_price, fill_qty, risk_per_share, "
-            "verdict, decided_at, regime_bucket, regime_at_decision"
+            "verdict, decided_at, regime_bucket"
         ).eq("verdict", "TAKE")\
          .not_.is_("fill_price", "null")\
          .gte("decided_at", since)\
