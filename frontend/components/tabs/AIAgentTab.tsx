@@ -116,7 +116,23 @@ function AgentCard({
   const displayName = AGENT_DISPLAY_NAMES[agent] || agent.replace('engine_', '').replace(/_/g, ' ');
   const isEnabled = configFlags.find(f => f.key === `${agent}_enabled`)?.value ?? true;
   const status = health?.status || (isEnabled ? 'healthy' : 'disabled');
-  const avgR = performanceByAgent[health?.agent_name || agent] || 0;
+  
+  // Try multiple keys to find performance data (health name, agent key, display name)
+  const perfKeys = [
+    health?.agent_name,
+    agent,
+    agent.replace('engine_', ''),
+    displayName,
+  ].filter(Boolean) as string[];
+  
+  let avgR: number | null = null;
+  for (const key of perfKeys) {
+    if (performanceByAgent[key] !== undefined) {
+      avgR = performanceByAgent[key];
+      break;
+    }
+  }
+  const hasPerfData = avgR !== null;
   
   const formatDuration = (ms: number) => {
     if (ms < 1000) return `${ms.toFixed(0)}ms`;
@@ -167,8 +183,8 @@ function AgentCard({
         </div>
         <div>
           <p className="text-muted-foreground">30d Avg R</p>
-          <p className={`font-mono ${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-            {avgR.toFixed(4)}
+          <p className={`font-mono ${hasPerfData ? (avgR! >= 0 ? 'text-emerald-400' : 'text-red-400') : 'text-muted-foreground'}`}>
+            {hasPerfData ? avgR!.toFixed(4) : '—'}
           </p>
         </div>
       </div>
@@ -360,29 +376,37 @@ export function AIAgentTab() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
             <div>
               <h4 className="font-medium mb-2 text-sm">By Agent</h4>
-              <div className="space-y-1 text-sm">
-                {Object.entries(performance.by_agent).map(([agent, avgR]) => (
-                  <div key={agent} className="flex justify-between py-1 border-b border-border/50">
-                    <span className="text-muted-foreground">{AGENT_DISPLAY_NAMES[agent] || agent}</span>
-                    <span className={`${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'} font-mono`}>
-                      {avgR.toFixed(4)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              {Object.keys(performance.by_agent).length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">No agent performance data yet</p>
+              ) : (
+                <div className="space-y-1 text-sm">
+                  {Object.entries(performance.by_agent).map(([agent, avgR]) => (
+                    <div key={agent} className="flex justify-between py-1 border-b border-border/50">
+                      <span className="text-muted-foreground">{AGENT_DISPLAY_NAMES[agent] || agent}</span>
+                      <span className={`${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'} font-mono`}>
+                        {avgR.toFixed(4)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <h4 className="font-medium mb-2 text-sm">By Engine</h4>
-              <div className="space-y-1 text-sm">
-                {Object.entries(performance.by_engine).map(([engine, avgR]) => (
-                  <div key={engine} className="flex justify-between py-1 border-b border-border/50">
-                    <span className="text-muted-foreground">{engine}</span>
-                    <span className={`${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'} font-mono`}>
-                      {avgR.toFixed(4)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              {Object.keys(performance.by_engine).length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">No engine performance data yet</p>
+              ) : (
+                <div className="space-y-1 text-sm">
+                  {Object.entries(performance.by_engine).map(([engine, avgR]) => (
+                    <div key={engine} className="flex justify-between py-1 border-b border-border/50">
+                      <span className="text-muted-foreground">{engine}</span>
+                      <span className={`${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'} font-mono`}>
+                        {avgR.toFixed(4)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </Panel>
