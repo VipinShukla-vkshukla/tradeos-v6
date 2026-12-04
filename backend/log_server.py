@@ -20,7 +20,7 @@ from typing import Optional, List, Dict, Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Query, HTTPException, Response, Request
-from fastapi.responses import PlainTextResponse, StreamingResponse, JSONResponse, FileResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse, JSONResponse, FileResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
@@ -78,6 +78,284 @@ app = FastAPI(
     description="Log aggregation and query server for TradeOS",
     version="1.0.0",
 )
+
+# ─── HTML Dashboard Template ──────────────────────────────────────────────────
+
+DASHBOARD_HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TradeOS Logs</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0f172a; color: #e2e8f0; line-height: 1.5;
+            min-height: 100vh;
+        }
+        .header { 
+            background: #1e293b; border-bottom: 1px solid #334155;
+            padding: 1rem; position: sticky; top: 0; z-index: 100;
+        }
+        .header h1 { font-size: 1.25rem; font-weight: 600; }
+        .header .subtitle { font-size: 0.75rem; color: #94a3b8; margin-top: 0.25rem; }
+        .controls { 
+            display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem;
+            padding: 0.75rem; background: #1e293b; border-bottom: 1px solid #334155;
+        }
+        .control-group { display: flex; flex-direction: column; gap: 0.25rem; min-width: 120px; }
+        .control-group label { font-size: 0.7rem; text-transform: uppercase; color: #64748b; letter-spacing: 0.05em; }
+        .control-group select, .control-group input { 
+            background: #0f172a; border: 1px solid #334155; color: #e2e8f0;
+            padding: 0.5rem; border-radius: 4px; font-size: 0.875rem;
+        }
+        .btn { 
+            background: #3b82f6; color: white; border: none; padding: 0.5rem 1rem;
+            border-radius: 4px; font-size: 0.875rem; cursor: pointer;
+            align-self: flex-end; transition: background 0.2s;
+        }
+        .btn:hover { background: #2563eb; }
+        .btn:disabled { background: #475569; cursor: not-allowed; }
+        .stats-bar { 
+            display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem;
+            background: #1e293b; border-bottom: 1px solid #334155;
+        }
+        .stat-card { 
+            flex: 1; min-width: 100px; background: #0f172a; border: 1px solid #334155;
+            border-radius: 6px; padding: 0.75rem;
+        }
+        .stat-card .label { font-size: 0.7rem; color: #64748b; text-transform: uppercase; }
+        .stat-card .value { font-size: 1.5rem; font-weight: 600; color: #e2e8f0; }
+        .stat-card.error .value { color: #ef4444; }
+        .stat-card.warn .value { color: #f59e0b; }
+        .logs-container { padding: 0.75rem; }
+        .log-entry { 
+            background: #1e293b; border: 1px solid #334155; border-radius: 6px;
+            padding: 0.75rem; margin-bottom: 0.5rem; transition: border-color 0.2s;
+        }
+        .log-entry:hover { border-color: #475569; }
+        .log-header { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.75rem; }
+        .log-time { color: #94a3b8; font-family: monospace; }
+        .log-agent { color: #3b82f6; font-weight: 500; }
+        .log-level { padding: 0.125rem 0.5rem; border-radius: 3px; font-size: 0.65rem; text-transform: uppercase; }
+        .log-level.ERROR { background: #7f1d1d; color: #fca5a5; }
+        .log-level.WARNING { background: #78350f; color: #fde68a; }
+        .log-level.INFO { background: #1e3a5f; color: #93c5fd; }
+        .log-level.DEBUG { background: #374151; color: #d1d5db; }
+        .log-message { color: #e2e8f0; font-size: 0.875rem; }
+        .log-details { margin-top: 0.5rem; padding: 0.5rem; background: #0f172a; border-radius: 4px; font-size: 0.7rem; color: #94a3b8; overflow-x: auto; }
+        .log-details summary { cursor: pointer; color: #64748b; }
+        .loading { text-align: center; padding: 2rem; color: #64748b; }
+        .empty { text-align: center; padding: 2rem; color: #64748b; }
+        .trace-id { font-family: monospace; font-size: 0.7rem; color: #64748b; }
+        @media (max-width: 640px) {
+            .controls { flex-direction: column; }
+            .control-group { min-width: 100%; }
+            .btn { width: 100%; }
+            .stat-card { min-width: calc(50% - 0.25rem); }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📋 TradeOS Logs</h1>
+        <div class="subtitle">Real-time log viewer for all agents</div>
+    </div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label>Date</label>
+            <input type="date" id="dateInput" value="">
+        </div>
+        <div class="control-group">
+            <label>Agent</label>
+            <select id="agentSelect">
+                <option value="">All Agents</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>Level</label>
+            <select id="levelSelect">
+                <option value="">All Levels</option>
+                <option value="ERROR">ERROR</option>
+                <option value="WARNING">WARNING</option>
+                <option value="INFO">INFO</option>
+                <option value="DEBUG">DEBUG</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>Limit</label>
+            <select id="limitSelect">
+                <option value="50">50</option>
+                <option value="100" selected>100</option>
+                <option value="200">200</option>
+                <option value="500">500</option>
+            </select>
+        </div>
+        <button class="btn" id="loadBtn" onclick="loadLogs()">Load Logs</button>
+        <button class="btn" id="tailBtn" onclick="tailLogs()">Tail (Live)</button>
+    </div>
+
+    <div class="stats-bar" id="statsBar" style="display: none;">
+        <div class="stat-card"><div class="label">Total</div><div class="value" id="statTotal">0</div></div>
+        <div class="stat-card error"><div class="label">Errors</div><div class="value" id="statErrors">0</div></div>
+        <div class="stat-card warn"><div class="label">Warnings</div><div class="value" id="statWarnings">0</div></div>
+        <div class="stat-card"><div class="label">Retrain Signals</div><div class="value" id="statRetrain">0</div></div>
+    </div>
+
+    <div class="logs-container" id="logsContainer">
+        <div class="loading">Select a date and click Load Logs</div>
+    </div>
+
+    <script>
+        const API_BASE = '';
+        
+        // Initialize date to today
+        document.getElementById('dateInput').valueAsDate = new Date();
+        
+        // Load agents on startup
+        async function loadAgents() {
+            try {
+                const res = await fetch(`${API_BASE}/logs/stats`);
+                const stats = await res.json();
+                const select = document.getElementById('agentSelect');
+                Object.keys(stats.by_agent || {}).forEach(agent => {
+                    if (agent && agent !== 'unknown') {
+                        const opt = document.createElement('option');
+                        opt.value = agent;
+                        opt.textContent = agent;
+                        select.appendChild(opt);
+                    }
+                });
+            } catch (e) {
+                console.error('Failed to load agents:', e);
+            }
+        }
+        loadAgents();
+
+        async function loadLogs() {
+            const container = document.getElementById('logsContainer');
+            const statsBar = document.getElementById('statsBar');
+            container.innerHTML = '<div class="loading">Loading logs...</div>';
+            statsBar.style.display = 'none';
+
+            const params = new URLSearchParams();
+            const date = document.getElementById('dateInput').value;
+            const agent = document.getElementById('agentSelect').value;
+            const level = document.getElementById('levelSelect').value;
+            const limit = document.getElementById('limitSelect').value;
+
+            if (date) params.set('date', date);
+            if (agent) params.set('agent', agent);
+            if (level) params.set('level', level);
+            params.set('limit', limit);
+
+            try {
+                const res = await fetch(`${API_BASE}/logs?${params}`);
+                const logs = await res.json();
+                renderLogs(logs);
+                renderStats(logs);
+                statsBar.style.display = 'flex';
+            } catch (e) {
+                container.innerHTML = `<div class="empty">Error loading logs: ${e.message}</div>`;
+            }
+        }
+
+        async function tailLogs() {
+            const container = document.getElementById('logsContainer');
+            container.innerHTML = '<div class="loading">Loading recent logs...</div>';
+            
+            const agent = document.getElementById('agentSelect').value;
+            const params = new URLSearchParams();
+            if (agent) params.set('agent', agent);
+            params.set('lines', '100');
+
+            try {
+                const res = await fetch(`${API_BASE}/logs/tail?${params}`);
+                const logs = await res.json();
+                renderLogs(logs);
+            } catch (e) {
+                container.innerHTML = `<div class="empty">Error: ${e.message}</div>`;
+            }
+        }
+
+        function renderLogs(logs) {
+            const container = document.getElementById('logsContainer');
+            if (!logs || logs.length === 0) {
+                container.innerHTML = '<div class="empty">No logs found for selected filters</div>';
+                return;
+            }
+
+            container.innerHTML = logs.map(log => `
+                <div class="log-entry">
+                    <div class="log-header">
+                        <span class="log-time">${formatTime(log.timestamp)}</span>
+                        <span class="log-agent">${escapeHtml(log.agent_name || 'unknown')}</span>
+                        <span class="log-level ${log.level || 'INFO'}">${log.level || 'INFO'}</span>
+                        <span class="trace-id">${escapeHtml(log.trace_id || '')}</span>
+                    </div>
+                    <div class="log-message">${escapeHtml(log.message || '')}</div>
+                    ${(log.inputs || log.outputs || log.error_message || log.duration_ms) ? `
+                        <details class="log-details">
+                            <summary>Details</summary>
+                            <pre>${escapeHtml(JSON.stringify({
+                                inputs: log.inputs,
+                                outputs: log.outputs,
+                                duration_ms: log.duration_ms,
+                                error_type: log.error_type,
+                                error_message: log.error_message,
+                                symbol: log.symbol,
+                                confidence: log.confidence,
+                                metadata: log.metadata
+                            }, null, 2))}</pre>
+                        </details>
+                    ` : ''}
+                </div>
+            `).join('');
+        }
+
+        function renderStats(logs) {
+            const stats = { total: logs.length, errors: 0, warnings: 0, retrain: 0 };
+            logs.forEach(log => {
+                if (log.level === 'ERROR') stats.errors++;
+                if (log.level === 'WARNING') stats.warnings++;
+                if (log.retrain_signal) stats.retrain++;
+            });
+            document.getElementById('statTotal').textContent = stats.total;
+            document.getElementById('statErrors').textContent = stats.errors;
+            document.getElementById('statWarnings').textContent = stats.warnings;
+            document.getElementById('statRetrain').textContent = stats.retrain;
+        }
+
+        function formatTime(iso) {
+            if (!iso) return '';
+            try {
+                const d = new Date(iso);
+                return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            } catch { return iso; }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Auto-load on page load
+        loadLogs();
+
+        // Auto-refresh every 30 seconds
+        setInterval(() => {
+            if (document.getElementById('tailBtn').textContent.includes('Live')) {
+                tailLogs();
+            }
+        }, 30000);
+    </script>
+</body>
+</html>
+"""
 
 app.add_middleware(
     CORSMiddleware,
@@ -270,6 +548,12 @@ def write_log_entry(log_type: str, entry: dict) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 # ─── API Routes ──────────────────────────────────────────────────────────────
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    """Serve the log dashboard HTML."""
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(DASHBOARD_HTML)
 
 @app.get("/health")
 async def health():
