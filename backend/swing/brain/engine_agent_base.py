@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, time as dt_time
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from loguru import logger
 
@@ -22,6 +22,13 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from config import get_supabase, cfg_bool, cfg_int, cfg, cfg_float
+
+# Import local log writer for structured logging to files
+try:
+    from swing.brain.local_log_writer import LocalLogWriter, get_local_log_writer
+    LOCAL_LOGGING_AVAILABLE = True
+except ImportError:
+    LOCAL_LOGGING_AVAILABLE = False
 
 
 @dataclass
@@ -62,6 +69,14 @@ class EngineAgentBase(ABC):
         self._health = AgentHealth(agent_name=self.AGENT_NAME)
         self._running = False
         self._last_run_start = 0
+        
+        # Initialize local log writer for structured logging
+        self._local_log = None
+        if LOCAL_LOGGING_AVAILABLE:
+            try:
+                self._local_log = get_local_log_writer(self.AGENT_NAME)
+            except Exception as e:
+                logger.debug(f"{self.AGENT_NAME}: Local logging init failed: {e}")
         
     # ══════════════════════════════════════════════════════════════════════════════
     # KILL SWITCH & CONFIG
@@ -254,15 +269,24 @@ class EngineAgentBase(ABC):
         if not self._is_enabled():
             return {"status": "disabled", "reason": "engine_intelligence_enabled=false"}
         
+        # Local logging: agent start
+        trace_id = self._log_agent_start()
+        
         self._start_run()
         try:
             result = self._execute()
+            duration_ms = int((time.time() - self._last_run_start) * 1000)
             self._end_run(success=True)
+            # Local logging: agent complete
+            self._log_agent_complete(trace_id, outputs=result, duration_ms=duration_ms)
             return {"status": "success", **result}
         except Exception as e:
+            duration_ms = int((time.time() - self._last_run_start) * 1000)
             error_msg = f"{type(e).__name__}: {e}"
             logger.error(f"{self.AGENT_NAME} failed: {error_msg}")
             self._end_run(success=False, error=error_msg)
+            # Local logging: agent error
+            self._log_agent_error(trace_id, e)
             return {"status": "error", "error": error_msg}
     
     @abstractmethod
@@ -293,6 +317,114 @@ class EngineAgentBase(ABC):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+
+    def _log_health(self) -> None:
+        """Log health status to local files."""
+        if not self._local_log:
+            return
+        try:
+            self._local_log.log({
+                "trace_id": str(uuid.uuid4())[:8],
+                "timestamp": datetime.now().isoformat(),
+                "agent_name": self.AGENT_NAME,
+                "event_type": "health_update",
+                "level": "INFO",
+                "message": f"Health: {self._health.status}",
+                "outputs": {
+                    "status": self._health.status,
+                    "total_runs": self._health.total_runs,
+                    "total_successes": self._health.total_successes,
+                    "consecutive_failures": self._health.consecutive_failures,
+                    "avg_duration_ms": round(self._health.avg_duration_ms, 2),
+                },
+                "metadata": self._health.metadata,
+            })
+        except Exception:
+            pass
+    
+    def _log_agent_start(self, inputs: dict = None) -> str:
+        """Log agent run start. Returns trace_id."""
+        if not self._local_log:
+            return ""
+        try:
+            trace_id = str(uuid.uuid4())[:8]
+            self._local_log.log_agent_start(inputs=inputs or {})
+            return trace_id
+        except Exception:
+            return ""
+    
+    def _log_agent_complete(self, trace_id: str, outputs: dict = None, duration_ms: int = None) -> None:
+        """Log agent run completion."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_agent_complete(trace_id, outputs=outputs or {}, duration_ms=duration_ms)
+        except Exception:
+            pass
+    
+    def _log_agent_error(self, trace_id: str, error: Exception, inputs: dict = None) -> None:
+        """Log agent error."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_agent_error(trace_id, error, inputs=inputs or {})
+        except Exception:
+            pass
+    
+    def _log_decision(self, trace_id: str, decision: dict) -> None:
+        """Log a trading/agent decision."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_decision(trace_id, decision)
+        except Exception:
+            pass
+    
+    def _log_model_inference(self, trace_id: str, model_name: str, provider: str,
+                             prompt: str, completion: str, prompt_tokens: int,
+                             completion_tokens: int, latency_ms: int) -> None:
+        """Log LLM/model inference call."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_model_inference(
+                trace_id, model_name, provider, prompt, completion,
+                prompt_tokens, completion_tokens, latency_ms
+            )
+        except Exception:
+            pass
+    
+    def _log_data_fetch(self, trace_id: str, table: str, filters: dict,
+                        row_count: int, duration_ms: int) -> None:
+        """Log data fetch operation."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_data_fetch(trace_id, table, filters, row_count, duration_ms)
+        except Exception:
+            pass
+    
+    def _log_data_write(self, trace_id: str, table: str, operation: str,
+                        row_count: int, affected_ids: list = None) -> None:
+        """Log data write operation."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_data_write(trace_id, table, operation, row_count, affected_ids)
+        except Exception:
+            pass
+    
+    def _log_pipeline_step(self, trace_id: str, step_name: str, duration_ms: int,
+                           inputs: dict = None, outputs: dict = None,
+                           status: str = "completed", error: str = None) -> None:
+        """Log pipeline step."""
+        if not self._local_log or not trace_id:
+            return
+        try:
+            self._local_log.log_pipeline_step(trace_id, step_name, duration_ms, inputs, outputs, status, error)
+        except Exception:
+            pass
+
 # EXPORTS
 # ═══════════════════════════════════════════════════════════════════════════════
 
