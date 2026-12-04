@@ -211,7 +211,9 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
             base_cost *= 1.25
         
         # Adjust for days held (older positions = more slippage on exit)
-        days_held = position.get("days_held", 0)
+        days_held = position.get("days_held")
+        if days_held is None:
+            days_held = 0
         if days_held > 20:
             base_cost *= 1.2
         elif days_held > 10:
