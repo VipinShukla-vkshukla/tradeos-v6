@@ -108,7 +108,7 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
             "symbol, framework, engine, sector, industry, "
             "entry_price, current_price, invested_value, unrealized_pnl, "
             "entry_date, days_held, planned_stop, planned_target, planned_risk_pct, "
-            "risk_per_share, stop_loss, target_price"
+            "risk_per_share"
         ).execute().data or []
         
         enriched = []
@@ -142,7 +142,7 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
             enriched.append({
                 "symbol": pos.get("symbol"),
                 "framework": pos.get("framework"),
-                "engine": pos.get("engine"),
+                "engine": pos.get("source"),  # open_positions uses 'source' column
                 "sector": pos.get("sector"),
                 "industry": pos.get("industry"),
                 "entry_price": float(pos.get("entry_price", 0) or 0),
