@@ -605,7 +605,15 @@ def get_engine_sizing_rules(engine: str) -> dict:
 def get_engine_regime_weight(engine: str, regime: str) -> float:
     """Get regime weight for engine."""
     intel = get_engine_intelligence(engine)
-    return intel.get("regime_weights", {}).get(regime, DEFAULT_REGIME_WEIGHT.get(regime, 1.0))
+    # Priority: 1) Custom weights in intelligence, 2) ENGINE_REGIME_MAP, 3) DEFAULT_REGIME_WEIGHT
+    custom = intel.get("regime_weights", {}).get(regime)
+    if custom is not None:
+        return float(custom)
+    # Fallback to ENGINE_REGIME_MAP (static defaults)
+    static = ENGINE_REGIME_MAP.get(engine, {}).get(regime)
+    if static is not None:
+        return float(static)
+    return DEFAULT_REGIME_WEIGHT.get(regime, 1.0)
 
 
 def get_engine_param_posteriors(engine: str) -> dict:
