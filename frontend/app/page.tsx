@@ -14,6 +14,7 @@ import { OverviewTab } from '@/components/tabs/OverviewTab';
 import { PerformanceTab } from '@/components/tabs/PerformanceTab';
 import { PositionsTab } from '@/components/tabs/PositionsTab';
 import { IntradayTab } from '@/components/tabs/IntradayTab';
+import { AIAgentTab } from '@/components/tabs/AIAgentTab';
 import { AllocatorTab } from '@/components/tabs/AllocatorTab';
 import { BrainEngineTab } from '@/components/tabs/BrainEngineTab';
 import { AIIntelTab } from '@/components/tabs/AIIntelTab';
@@ -84,6 +85,7 @@ export default function Dashboard() {
       case 'overview':        return <OverviewTab />;
       case 'positions':       return <PositionsTab />;
       case 'intraday':        return <IntradayTab />;
+      case 'ai-agents':       return <AIAgentTab />;
       case 'performance':     return <PerformanceTab />;
       case 'allocator':       return <AllocatorTab />;
       case 'brain-engine':    return <BrainEngineTab />;

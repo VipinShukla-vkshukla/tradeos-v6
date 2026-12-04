@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 const VALID_TABS = new Set([
-  'overview', 'positions', 'intraday', 'performance', 'allocator',
+  'overview', 'positions', 'intraday', 'ai-agents', 'performance', 'allocator',
   'brain-engine', 'ai-intelligence', 'data-management',
 ]);
 

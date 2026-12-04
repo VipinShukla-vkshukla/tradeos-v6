@@ -7,7 +7,7 @@
 
 import {
   LayoutDashboard, Briefcase, Activity, TrendingUp, Scale, Cpu, Brain,
-  Database, HeartPulse, SlidersHorizontal,
+  Database, HeartPulse, SlidersHorizontal, Bot,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -18,6 +18,7 @@ const NAV_ITEMS: { id: string; label: string; icon: React.ElementType }[] = [
   { id: 'overview',        label: 'Overview',        icon: LayoutDashboard },
   { id: 'positions',       label: 'Positions & P&L',  icon: Briefcase },
   { id: 'intraday',        label: 'Intraday',         icon: Activity },
+  { id: 'ai-agents',       label: 'AI Agents',        icon: Bot },
   { id: 'performance',     label: 'Engines',          icon: TrendingUp },
   { id: 'allocator',       label: 'Allocator',        icon: Scale },
   { id: 'brain-engine',    label: 'Brain Engine',     icon: Cpu },
@@ -26,7 +27,6 @@ const NAV_ITEMS: { id: string; label: string; icon: React.ElementType }[] = [
 ];
 
 const ROUTE_ITEMS: { href: string; label: string; icon: React.ElementType }[] = [
-  { href: '/ai-hub',       label: 'AI Hub',           icon: Cpu },
   { href: '/health',       label: 'Health',           icon: HeartPulse },
   { href: '/control',      label: 'Control Room',     icon: SlidersHorizontal },
 ];
@@ -54,18 +54,22 @@ export function Sidebar({ intradayLive = false }: { intradayLive?: boolean }) {
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = !onSeparateRoute && activeTabId === id;
           return (
-            <div key={id} onClick={() => handleNavClick(id)}
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleNavClick(id)}
               className={cn(
-                'flex items-center gap-2.5 mx-2 px-2.5 py-2 rounded-lg cursor-pointer select-none text-sm transition-colors',
+                'flex items-center gap-2.5 mx-2 px-2.5 py-2 rounded-lg text-sm transition-colors',
                 active ? 'bg-primary/10 text-foreground shadow-[inset_2px_0_0_var(--accent-primary)]'
                        : 'text-muted-foreground hover:text-foreground hover:bg-white/5',
-              )}>
+              )}
+            >
               <Icon className="h-4 w-4 shrink-0" />
               <span className="flex-1 truncate">{label}</span>
               {id === 'intraday' && intradayLive && (
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
               )}
-            </div>
+            </button>
           );
         })}
       </div>
