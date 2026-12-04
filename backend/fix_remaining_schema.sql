@@ -93,14 +93,14 @@ CREATE INDEX IF NOT EXISTS idx_intraday_market_context_timestamp ON intraday_mar
 
 -- Seed intraday_market_context with initial data
 INSERT INTO intraday_market_context (
-    timestamp, regime, vix, nifty_5d_chg_pct, above_200dma_pct, 
+    regime, vix, nifty_5d_chg_pct, above_200dma_pct, 
     fii_net_20d, dii_net_20d, total_volume_ratio, delivery_pct, 
     adv_vol_ratio, sector_breadth_avg, sector_dispersion,
     days_to_monthly_expiry, days_to_weekly_expiry,
     is_expiry_week, is_monthly_expiry_week
 )
 VALUES (
-    NOW(), 'NEUTRAL', 15.0, 0.0, 50.0, 0, 0, 1.0, 50.0, 1.0, 50.0, 10.0,
+    'NEUTRAL', 15.0, 0.0, 50.0, 0, 0, 1.0, 50.0, 1.0, 50.0, 10.0,
     10, 3, FALSE, FALSE
 )
 ON CONFLICT (timestamp) DO NOTHING;
