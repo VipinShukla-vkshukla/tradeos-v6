@@ -108,7 +108,7 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
         # Query fills from allocation_decisions that have fills
         # These are the ones where verdict was TAKE and order was placed
         rows = sb.table("allocation_decisions").select(
-            "id, symbol, framework, engine, direction, entry_price, "
+            "id, symbol, framework, source, direction, entry_price, "
             "decision_price, fill_price, fill_qty, risk_per_share, "
             "verdict, created_at, regime_bucket, regime_at_decision"
         ).eq("verdict", "TAKE")\
@@ -158,7 +158,7 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
                 shortfalls.append({
                     "id": fill["id"],
                     "symbol": fill.get("symbol"),
-                    "engine": fill.get("engine"),
+                    "engine": fill.get("source"),
                     "framework": fill.get("framework"),
                     "direction": direction,
                     "regime_bucket": fill.get("regime_bucket"),
@@ -182,8 +182,8 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
         buckets = defaultdict(list)
         
         for s in shortfalls:
-            # Primary key: framework/engine/regime/direction
-            key = f"{s['framework']}/{s['engine']}/{s['regime_bucket']}/{s['direction']}"
+            # Primary key: framework/source/regime/direction
+            key = f"{s['framework']}/{s['source']}/{s['regime_bucket']}/{s['direction']}"
             buckets[key].append(s)
         
         aggregated = {}
@@ -196,7 +196,7 @@ class EngineExecutionShortfallAgent(EngineAgentBase):
             
             aggregated[key] = {
                 "framework": items[0]["framework"],
-                "engine": items[0]["engine"],
+                "source": items[0]["source"],
                 "regime_bucket": items[0]["regime_bucket"],
                 "direction": items[0]["direction"],
                 "count": len(items),

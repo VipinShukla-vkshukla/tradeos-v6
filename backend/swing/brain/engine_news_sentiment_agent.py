@@ -1,18 +1,19 @@
 """
-TradeOS v7 — News & Sentiment Agent
-====================================
-15-minute agent that monitors news feeds, social sentiment, and event-driven signals
-to detect regime shifts and catalyst-driven opportunities.
+TradeOS v7 — News & Sentiment Agent (Phase 5 Readiness)
+============================================================
+15-minute agent that monitors news feeds, market regime, FII flows, and 
+recent trade outcomes to detect regime shifts and catalyst-driven opportunities.
 
-Monitors:
-- market_news table (ingested from RSS/Telegram)
-- Corporate action calendars
-- Earnings announcements
-- F&O ban/ASM/GSM lists
-- Insider trading disclosures
-- Shareholding pattern changes
+This agent does NOT just read news — it combines multiple data sources into
+actionable intelligence:
 
-Outputs: Sentiment scores per symbol/sector, event flags, regime shift probabilities.
+1. News sentiment from market_news table
+2. Market regime from market_regime table (trend context)
+3. FII/DII flows from fii_dii table (capital flow direction)
+4. Recent trade outcomes from closed_positions (recent performance context)
+
+Outputs: per-symbol sentiment, sector sentiment, regime shift probability, 
+and actionable trading bias (RISK_ON / RISK_OFF / NEUTRAL).
 """
 
 from __future__ import annotations
@@ -38,13 +39,15 @@ class EngineNewsSentimentAgent(EngineAgentBase):
     """
     News & Sentiment Intelligence Agent.
     
-    Monitors news flow and sentiment to:
-    1. Detect regime shifts before price confirms
-    2. Flag catalyst-driven opportunities (earnings, corporate actions)
-    3. Track sector rotation via news volume/sentiment
-    4. Identify event-driven setups (mergers, buybacks, splits)
+    Combines multiple data sources into actionable intelligence:
     
-    Outputs: per-symbol sentiment, sector sentiment, event flags, regime shift probability.
+    1. News sentiment from market_news
+    2. Market regime from market_regime (trend context)
+    3. FII/DII flows from fii_dii (capital flow direction)
+    4. Recent trade outcomes from closed_positions (recent performance)
+    
+    Outputs: per-symbol sentiment, sector sentiment, regime shift probability,
+    and actionable trading bias (RISK_ON / RISK_OFF / NEUTRAL).
     """
     
     AGENT_NAME = "engine_news_sentiment_agent"
@@ -61,7 +64,7 @@ class EngineNewsSentimentAgent(EngineAgentBase):
         "fno": ["ban", "f&o", "futures", "options", "open interest", "rollover"],
     }
     
-    # Sentiment lexicon (simple rule-based)
+    # Sentiment lexicon
     POSITIVE_WORDS = [
         "surge", "jump", "rally", "gain", "rise", "up", "bullish", "positive", "strong",
         "beat", "exceed", "outperform", "upgrade", "buy", "recommend", "target raised",
@@ -76,35 +79,47 @@ class EngineNewsSentimentAgent(EngineAgentBase):
     ]
     
     def _execute(self) -> dict:
-        """Main execution: fetch news, analyze sentiment, detect events, update intelligence."""
+        """Main execution: combine multiple data sources into actionable intelligence."""
         if not cfg_bool("news_sentiment_agent_enabled", True):
             return {"status": "disabled", "reason": "news_sentiment_agent_enabled=false"}
         
         try:
-            # Fetch recent news (last 4 hours)
+            # 1. Fetch recent news
             news = self._fetch_recent_news(hours=4)
             
-            if not news:
-                return {"status": "no_news", "message": "No recent news found"}
+            # 2. Fetch market regime context
+            regime_context = self._fetch_market_regime()
             
-            # Analyze sentiment per article
+            # 3. Fetch FII/DII flows
+            fii_dii_flow = self._fetch_fii_dii_flow()
+            
+            # 4. Fetch recent trade outcomes
+            recent_outcomes = self._fetch_recent_trade_outcomes()
+            
+            # 5. Analyze each article with full context
             analyzed = [self._analyze_article(n) for n in news]
             
-            # Aggregate by symbol
+            # 6. Aggregate by symbol and sector
             symbol_sentiment = self._aggregate_by_symbol(analyzed)
-            
-            # Aggregate by sector
             sector_sentiment = self._aggregate_by_sector(analyzed)
             
-            # Detect events
+            # 7. Detect events
             events = self._detect_events(analyzed)
             
-            # Compute regime shift probability
-            regime_shift_prob = self._compute_regime_shift_prob(symbol_sentiment, sector_sentiment, events)
+            # 8. Compute regime shift probability using ALL data sources
+            regime_shift_prob = self._compute_regime_shift_prob(
+                symbol_sentiment, sector_sentiment, events, regime_context, fii_dii_flow, recent_outcomes
+            )
             
-            # Update intelligence
+            # 9. Compute actionable trading bias
+            trading_bias = self._compute_trading_bias(
+                regime_shift_prob, symbol_sentiment, sector_sentiment, regime_context, fii_dii_flow
+            )
+            
+            # 10. Update intelligence with full context
             self._update_intelligence(
-                symbol_sentiment, sector_sentiment, events, regime_shift_prob
+                symbol_sentiment, sector_sentiment, events, regime_shift_prob,
+                trading_bias, regime_context, fii_dii_flow, recent_outcomes
             )
             
             return {
@@ -114,6 +129,10 @@ class EngineNewsSentimentAgent(EngineAgentBase):
                 "sectors_with_sentiment": len(sector_sentiment),
                 "events_detected": len(events),
                 "regime_shift_probability": round(regime_shift_prob, 4),
+                "trading_bias": trading_bias,
+                "market_regime": regime_context.get("computed_regime", "UNKNOWN"),
+                "fii_flow_20d": fii_dii_flow.get("fii_net_20d", 0),
+                "recent_trades_analyzed": len(recent_outcomes),
                 "top_events": events[:5],
                 "timestamp": datetime.now().isoformat(),
             }
@@ -128,13 +147,74 @@ class EngineNewsSentimentAgent(EngineAgentBase):
             sb = get_supabase()
             since = (datetime.now() - timedelta(hours=hours)).isoformat()
             
-            rows = sb.table("market_news").select(
-                "id,title,summary,source,published_at,symbol,sector,sentiment"
-            ).gte("published_at", since).order("published_at", desc=True).limit(200).execute().data or []
+            # Try with published_at first, fallback to created_at
+            try:
+                rows = sb.table("market_news").select(
+                    "id,title,summary,source,published_at,symbol,sector,sentiment"
+                ).gte("published_at", since).order("published_at", desc=True).limit(200).execute().data or []
+            except Exception:
+                # published_at column might not exist, try created_at
+                rows = sb.table("market_news").select(
+                    "id,title,summary,source,created_at,symbol,sector,sentiment"
+                ).gte("created_at", since).order("created_at", desc=True).limit(200).execute().data or []
+                # Rename created_at to published_at for consistency
+                for r in rows:
+                    if "created_at" in r and "published_at" not in r:
+                        r["published_at"] = r["created_at"]
             
             return rows
         except Exception as e:
             logger.warning(f"News fetch failed: {e}")
+            return []
+    
+    def _fetch_market_regime(self) -> Dict:
+        """Fetch current market regime context."""
+        try:
+            sb = get_supabase()
+            row = sb.table("market_regime").select("*").order("date", desc=True).limit(1).execute().data
+            if row:
+                r = row[0]
+                return {
+                    "computed_regime": r.get("computed_regime", "NEUTRAL"),
+                    "india_vix": float(r.get("india_vix", 15) or 15),
+                    "nifty_5d_chg_pct": float(r.get("nifty_5d_chg_pct", 0) or 0),
+                    "above_200dma_pct": float(r.get("above_200dma_pct", 50) or 50),
+                    "advance_decline_ratio": float(r.get("advance_decline_ratio", 1) or 1),
+                }
+        except Exception as e:
+            logger.warning(f"Market regime fetch failed: {e}")
+        return {"computed_regime": "UNKNOWN", "india_vix": 15, "nifty_5d_chg_pct": 0, "above_200dma_pct": 50, "advance_decline_ratio": 1}
+    
+    def _fetch_fii_dii_flow(self) -> Dict:
+        """Fetch FII/DII flow data."""
+        try:
+            sb = get_supabase()
+            row = sb.table("fii_dii").select("*").order("date", desc=True).limit(1).execute().data
+            if row:
+                r = row[0]
+                return {
+                    "fii_net": float(r.get("fii_net", 0) or 0),
+                    "fii_net_5d": float(r.get("fii_net_5d", 0) or 0),
+                    "fii_net_20d": float(r.get("fii_net_20d", 0) or 0),
+                    "dii_net": float(r.get("dii_net", 0) or 0),
+                    "dii_net_5d": float(r.get("dii_net_5d", 0) or 0),
+                    "dii_net_20d": float(r.get("dii_net_20d", 0) or 0),
+                }
+        except Exception as e:
+            logger.warning(f"FII/DII fetch failed: {e}")
+        return {"fii_net": 0, "fii_net_5d": 0, "fii_net_20d": 0, "dii_net": 0, "dii_net_5d": 0, "dii_net_20d": 0}
+    
+    def _fetch_recent_trade_outcomes(self) -> List[Dict]:
+        """Fetch recent trade outcomes for context."""
+        try:
+            sb = get_supabase()
+            since = (datetime.now() - timedelta(days=7)).isoformat()
+            rows = sb.table("closed_positions").select(
+                "symbol, r_multiple, exit_date, source"
+            ).gte("exit_date", since).order("exit_date", desc=True).limit(50).execute().data or []
+            return rows
+        except Exception as e:
+            logger.warning(f"Recent trades fetch failed: {e}")
             return []
     
     def _analyze_article(self, article: Dict) -> Dict:
@@ -150,7 +230,11 @@ class EngineNewsSentimentAgent(EngineAgentBase):
         # Use stored sentiment if available, else compute
         stored_sentiment = article.get("sentiment")
         if stored_sentiment is not None:
-            computed_sentiment = float(stored_sentiment)
+            try:
+                computed_sentiment = float(stored_sentiment)
+            except (ValueError, TypeError):
+                total = pos_count + neg_count
+                computed_sentiment = (pos_count - neg_count) / total if total > 0 else 0.0
         else:
             total = pos_count + neg_count
             computed_sentiment = (pos_count - neg_count) / total if total > 0 else 0.0
@@ -161,7 +245,7 @@ class EngineNewsSentimentAgent(EngineAgentBase):
             if any(kw in text for kw in keywords):
                 detected_events[event_type] = True
         
-        # Extract symbols from title/summary (simple pattern)
+        # Extract symbols from title/summary
         symbols = self._extract_symbols(text, article.get("symbol"))
         
         return {
@@ -182,7 +266,6 @@ class EngineNewsSentimentAgent(EngineAgentBase):
         if explicit_symbol:
             symbols.append(explicit_symbol.upper())
         
-        # Common NSE symbols pattern (simple approach)
         known_symbols = [
             "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "HINDUNILVR",
             "ITC", "SBIN", "BHARTIARTL", "KOTAKBANK", "LT", "AXISBANK",
@@ -214,10 +297,9 @@ class EngineNewsSentimentAgent(EngineAgentBase):
                 if a["sector"]:
                     by_symbol[sym]["sectors"].add(a["sector"])
         
-        # Compute aggregates
         result = {}
         for sym, data in by_symbol.items():
-            if data["articles"] >= 2:  # Minimum articles
+            if data["articles"] >= 2:
                 avg_sentiment = np.mean(data["sentiments"])
                 result[sym] = {
                     "avg_sentiment": round(float(avg_sentiment), 4),
@@ -266,7 +348,6 @@ class EngineNewsSentimentAgent(EngineAgentBase):
                 event_counts[event_type]["symbols"].update(a["symbols"])
                 event_counts[event_type]["articles"].append(a["title"])
         
-        # Filter significant events (>= 2 articles)
         events = []
         for event_type, data in event_counts.items():
             if data["count"] >= 2:
@@ -277,22 +358,30 @@ class EngineNewsSentimentAgent(EngineAgentBase):
                     "sample_titles": data["articles"][:3],
                 })
         
-        # Sort by count
         events.sort(key=lambda x: x["article_count"], reverse=True)
         return events
     
     def _compute_regime_shift_prob(
-        self, symbol_sentiment: Dict, sector_sentiment: Dict, events: List[Dict]
+        self, symbol_sentiment: Dict, sector_sentiment: Dict,
+        events: List[Dict], regime_context: Dict, fii_dii_flow: Dict,
+        recent_outcomes: List[Dict]
     ) -> float:
-        """Compute probability of regime shift based on news sentiment."""
+        """
+        Compute probability of regime shift based on ALL available data.
+        
+        Combines:
+        - News sentiment (market sentiment)
+        - Market regime (trend context)
+        - FII/DII flows (capital flow direction)
+        - Recent trade outcomes (realized performance)
+        """
         factors = []
         
-        # 1. Market-wide sentiment
+        # 1. Market-wide news sentiment
         if symbol_sentiment:
             avg_sent = np.mean([s["avg_sentiment"] for s in symbol_sentiment.values()])
-            # Very negative = risk-off shift likely
             if avg_sent < -0.3:
-                factors.append(0.7)
+                factors.append(0.7)  # Very negative = strong risk-off signal
             elif avg_sent < -0.1:
                 factors.append(0.4)
             elif avg_sent > 0.3:
@@ -300,14 +389,48 @@ class EngineNewsSentimentAgent(EngineAgentBase):
             else:
                 factors.append(0.1)
         
-        # 2. Sector divergence
-        if len(sector_sentiment) >= 3:
-            sector_sents = [s["avg_sentiment"] for s in sector_sentiment.values()]
-            spread = max(sector_sents) - min(sector_sents)
-            if spread > 0.5:  # High divergence = rotation
-                factors.append(0.5)
+        # 2. Market regime context
+        regime = regime_context.get("computed_regime", "NEUTRAL")
+        if regime in ("RISK_OFF", "RECOVERING"):
+            factors.append(0.6)  # Already in risk-off regime
+        elif regime in ("TRENDING", "RISK_ON"):
+            factors.append(0.1)  # Already in risk-on regime
+        else:
+            factors.append(0.3)  # NEUTRAL - uncertain
         
-        # 3. Event-driven shifts
+        # 3. VIX level
+        vix = regime_context.get("india_vix", 15)
+        if vix > 25:
+            factors.append(0.7)  # High VIX = fear
+        elif vix > 20:
+            factors.append(0.5)
+        elif vix < 12:
+            factors.append(0.2)  # Low VIX = complacency
+        else:
+            factors.append(0.3)
+        
+        # 4. FII flows (capital flight = risk-off)
+        fii_20d = fii_dii_flow.get("fii_net_20d", 0)
+        if fii_20d < -10000:
+            factors.append(0.7)  # Heavy FII selling
+        elif fii_20d < -5000:
+            factors.append(0.5)
+        elif fii_20d > 5000:
+            factors.append(0.2)  # FII buying = risk-on
+        else:
+            factors.append(0.3)
+        
+        # 5. Recent trade outcomes (realized performance)
+        if recent_outcomes:
+            avg_r = np.mean([float(t.get("r_multiple", 0) or 0) for t in recent_outcomes])
+            if avg_r < -0.5:
+                factors.append(0.6)  # Recent trades losing
+            elif avg_r > 0.5:
+                factors.append(0.2)  # Recent trades winning
+            else:
+                factors.append(0.4)
+        
+        # 6. Event-driven shifts
         event_types = {e["type"] for e in events}
         high_impact_events = {"earnings", "regulatory", "corporate_action", "management"}
         if event_types & high_impact_events:
@@ -318,25 +441,123 @@ class EngineNewsSentimentAgent(EngineAgentBase):
         
         return float(np.clip(np.mean(factors), 0.0, 1.0))
     
+    def _compute_trading_bias(
+        self, regime_shift_prob: float, symbol_sentiment: Dict,
+        sector_sentiment: Dict, regime_context: Dict, fii_dii_flow: Dict
+    ) -> Dict:
+        """
+        Compute actionable trading bias based on all available data.
+        
+        Returns: bias (RISK_ON / RISK_OFF / NEUTRAL), confidence, reasoning
+        """
+        bias = "NEUTRAL"
+        confidence = 0.0
+        reasons = []
+        
+        # Regime shift probability drives bias
+        if regime_shift_prob > 0.7:
+            bias = "RISK_OFF"
+            confidence = regime_shift_prob
+            reasons.append(f"High regime shift probability ({regime_shift_prob:.0%})")
+        elif regime_shift_prob > 0.5:
+            bias = "RISK_OFF"
+            confidence = regime_shift_prob * 0.8
+            reasons.append(f"Moderate regime shift probability ({regime_shift_prob:.0%})")
+        elif regime_shift_prob < 0.3:
+            bias = "RISK_ON"
+            confidence = (1 - regime_shift_prob) * 0.9
+            reasons.append(f"Low regime shift probability ({regime_shift_prob:.0%})")
+        
+        # FII flow confirmation
+        fii_20d = fii_dii_flow.get("fii_net_20d", 0)
+        if fii_20d > 10000 and bias == "RISK_ON":
+            confidence = min(confidence + 0.1, 0.95)
+            reasons.append(f"FII buying ₹{fii_20d:,.0f} Cr (20d) confirms risk-on")
+        elif fii_20d < -10000 and bias == "RISK_OFF":
+            confidence = min(confidence + 0.1, 0.95)
+            reasons.append(f"FII selling ₹{abs(fii_20d):,.0f} Cr (20d) confirms risk-off")
+        elif fii_20d > 5000 and bias == "RISK_OFF":
+            confidence = max(confidence - 0.1, 0.1)
+            reasons.append("FII buying contradicts risk-off bias")
+        elif fii_20d < -5000 and bias == "RISK_ON":
+            confidence = max(confidence - 0.1, 0.1)
+            reasons.append("FII selling contradicts risk-on bias")
+        
+        # Market regime confirmation
+        regime = regime_context.get("computed_regime", "NEUTRAL")
+        if regime == "RISK_OFF" and bias == "RISK_OFF":
+            confidence = min(confidence + 0.1, 0.95)
+            reasons.append("Market regime confirms RISK_OFF")
+        elif regime == "RISK_ON" and bias == "RISK_ON":
+            confidence = min(confidence + 0.1, 0.95)
+            reasons.append("Market regime confirms RISK_ON")
+        elif regime == "RISK_OFF" and bias == "RISK_ON":
+            confidence = max(confidence - 0.15, 0.1)
+            reasons.append("Market regime is RISK_OFF - caution on RISK_ON bias")
+        elif regime == "RISK_ON" and bias == "RISK_OFF":
+            confidence = max(confidence - 0.15, 0.1)
+            reasons.append("Market regime is RISK_ON - caution on RISK_OFF bias")
+        
+        # VIX confirmation
+        vix = regime_context.get("india_vix", 15)
+        if vix > 25 and bias == "RISK_OFF":
+            confidence = min(confidence + 0.05, 0.95)
+            reasons.append(f"VIX at {vix} supports risk-off")
+        elif vix < 12 and bias == "RISK_ON":
+            confidence = min(confidence + 0.05, 0.95)
+            reasons.append(f"VIX at {vix} supports risk-on")
+        
+        # Sector sentiment confirmation
+        if sector_sentiment:
+            negative_sectors = sum(1 for s in sector_sentiment.values() if s.get("sentiment_trend") == "negative")
+            positive_sectors = sum(1 for s in sector_sentiment.values() if s.get("sentiment_trend") == "positive")
+            if negative_sectors > positive_sectors and bias == "RISK_OFF":
+                confidence = min(confidence + 0.05, 0.95)
+                reasons.append(f"{negative_sectors} sectors negative vs {positive_sectors} positive")
+            elif positive_sectors > negative_sectors and bias == "RISK_ON":
+                confidence = min(confidence + 0.05, 0.95)
+                reasons.append(f"{positive_sectors} sectors positive vs {negative_sectors} negative")
+        
+        return {
+            "bias": bias,
+            "confidence": round(confidence, 4),
+            "regime_shift_probability": round(regime_shift_prob, 4),
+            "reasons": reasons,
+            "market_regime": regime_context.get("computed_regime", "UNKNOWN"),
+            "fii_net_20d": fii_dii_flow.get("fii_net_20d", 0),
+            "vix": regime_context.get("india_vix", 15),
+        }
+    
     def _update_intelligence(
         self, symbol_sentiment: Dict, sector_sentiment: Dict,
-        events: List[Dict], regime_shift_prob: float
+        events: List[Dict], regime_shift_prob: float,
+        trading_bias: Dict, regime_context: Dict,
+        fii_dii_flow: Dict, recent_outcomes: List[Dict]
     ) -> bool:
         """Update ENGINE_INTELLIGENCE_v2 with news sentiment signals."""
-        intel = self._load_intelligence()
-        
-        if "meta" not in intel:
-            intel["meta"] = {}
-        
-        intel["meta"]["news_sentiment"] = {
-            "symbol_sentiment": {k: v for k, v in list(symbol_sentiment.items())[:50]},
-            "sector_sentiment": sector_sentiment,
-            "events": events[:20],
-            "regime_shift_probability": round(regime_shift_prob, 4),
-            "last_updated": datetime.now().isoformat(),
-        }
-        
-        return self._save_intelligence(intel)
+        try:
+            intel = self._load_intelligence()
+            
+            if "meta" not in intel:
+                intel["meta"] = {}
+            
+            intel["meta"]["news_sentiment"] = {
+                "symbol_sentiment": {k: v for k, v in list(symbol_sentiment.items())[:50]},
+                "sector_sentiment": sector_sentiment,
+                "events": events[:20],
+                "regime_shift_probability": round(regime_shift_prob, 4),
+                "trading_bias": trading_bias,
+                "market_regime": regime_context.get("computed_regime", "UNKNOWN"),
+                "fii_net_20d": fii_dii_flow.get("fii_net_20d", 0),
+                "vix": regime_context.get("india_vix", 15),
+                "recent_trades_analyzed": len(recent_outcomes),
+                "last_updated": datetime.now().isoformat(),
+            }
+            
+            return self._save_intelligence(intel)
+        except Exception as e:
+            logger.error(f"Failed to update intelligence: {e}")
+            return False
 
 
 # ════════════════════════════════════════════════════════════════════════════════

@@ -107,8 +107,8 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
         positions = sb.table("open_positions").select(
             "symbol, framework, engine, sector, industry, "
             "entry_price, current_price, invested_value, unrealized_pnl, "
-            "entry_date, days_held, risk_per_share, stop_loss, "
-            "marginal_edge, marginal_edge_r, stop_loss, target_price"
+            "entry_date, days_held, planned_stop, planned_target, planned_risk_pct, "
+            "risk_per_share, stop_loss, target_price"
         ).execute().data or []
         
         enriched = []
@@ -119,8 +119,20 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
                 # Estimate from unrealized P&L and risk
                 unrealized = float(pos.get("unrealized_pnl", 0) or 0)
                 invested = float(pos.get("invested_value", 1) or 1)
-                risk = float(pos.get("risk_per_share", 1) or 1)
-                qty = invested / float(pos.get("entry_price", 1) or 1) if pos.get("entry_price") else 1
+                
+                # Calculate risk per share from planned_stop or planned_risk_pct
+                entry_price = float(pos.get("entry_price", 1) or 1)
+                planned_stop = pos.get("planned_stop")
+                if planned_stop is not None and planned_stop != "":
+                    risk = entry_price - float(planned_stop)
+                else:
+                    risk_pct = pos.get("planned_risk_pct")
+                    if risk_pct is not None:
+                        risk = entry_price * (float(risk_pct) / 100.0)
+                    else:
+                        risk = 1.0  # Fallback
+                
+                qty = invested / entry_price if entry_price > 0 else 1
                 risk_total = risk * qty
                 marginal_edge = (unrealized / risk_total) if risk_total > 0 else 0
             
@@ -141,8 +153,8 @@ class EngineCapitalRecyclingAgent(EngineAgentBase):
                 "marginal_edge_r": float(marginal_edge or 0),
                 "swap_cost_r": swap_cost,
                 "direction": "LONG",  # Swing is LONG only
-                "stop_loss": float(pos.get("stop_loss", 0) or 0),
-                "target_price": float(pos.get("target_price", 0) or 0),
+                "stop_loss": float(pos.get("planned_stop", 0) or 0),
+                "target_price": float(pos.get("planned_target", 0) or 0),
             })
         
         return enriched

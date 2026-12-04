@@ -29,7 +29,7 @@ import sys, time, argparse
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from loguru import logger
-from config import today_ist, is_kill_switch_active, cfg, cfg_bool
+from config import today_ist, is_kill_switch_active, cfg, cfg_bool, cfg_int
 from logs.pipeline_formatter import print_summary
 
 

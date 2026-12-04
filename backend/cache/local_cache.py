@@ -506,6 +506,8 @@ class _Builder:
             for op, col, val in self._filters:
                 if op == "not_is":
                     q2 = q2.not_.is_(col, val)
+                elif op == "is":
+                    q2 = q2.is_(col, val)
                 else:
                     m = "in_" if op == "in" else op
                     q2 = getattr(q2, m)(col, val)
@@ -517,6 +519,8 @@ class _Builder:
             for op, col, val in self._filters:
                 if op == "not_is":
                     q2 = q2.not_.is_(col, val)
+                elif op == "is":
+                    q2 = q2.is_(col, val)
                 else:
                     m = "in_" if op == "in" else op
                     q2 = getattr(q2, m)(col, val)
@@ -549,6 +553,8 @@ def _replay_live(builder: _Builder):
     for op, col, val in builder._filters:
         if op == "not_is":
             q = q.not_.is_(col, val)
+        elif op == "is":
+            q = q.is_(col, val)
         else:
             m = "in_" if op == "in" else op
             q = getattr(q, m)(col, val)
