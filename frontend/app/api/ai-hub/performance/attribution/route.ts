@@ -1,0 +1,96 @@
+import { NextResponse } from 'next/server';
+import { supabaseServer } from '@/lib/supabaseServer';
+
+export async function GET(request: Request) {
+  try {
+    const supabase = supabaseServer();
+    if (!supabase) {
+      return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const days = parseInt(searchParams.get('days') || '30', 10);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+    // Get closed positions with agent attribution
+    const { data: closed, error } = await supabase
+      .from('closed_positions')
+      .select('source, engine, r_multiple, realized_pnl, exit_date, agent_name')
+      .gte('exit_date', since);
+
+    if (error) {
+      console.error('Performance attribution query error:', error);
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const trades = (closed || []).filter(t => t.r_multiple !== null && t.r_multiple !== undefined);
+
+    if (trades.length === 0) {
+      return NextResponse.json({
+        net_r_30d: 0,
+        max_dd_30d: 0,
+        win_rate_30d: 0,
+        total_trades_30d: 0,
+        by_agent: {},
+        by_engine: {},
+      });
+    }
+
+    const totalTrades = trades.length;
+    const wins = trades.filter(t => (t.r_multiple || 0) > 0).length;
+    const winRate = wins / totalTrades;
+
+    const rVals = trades.map(t => t.r_multiple || 0);
+    const netR = rVals.reduce((a, b) => a + b, 0) / rVals.length;
+
+    // Max drawdown
+    let runningPeak = 0;
+    let maxDD = 0;
+    let cumulative = 0;
+    for (const t of trades) {
+      const r = t.r_multiple || 0;
+      cumulative += r;
+      if (cumulative > runningPeak) runningPeak = cumulative;
+      const dd = runningPeak - cumulative;
+      if (dd > maxDD) maxDD = dd;
+    }
+
+    // By agent
+    const byAgentMap: Record<string, number[]> = {};
+    for (const t of trades) {
+      const agent = t.agent_name || t.source || 'unknown';
+      const r = t.r_multiple || 0;
+      if (!byAgentMap[agent]) byAgentMap[agent] = [];
+      byAgentMap[agent].push(r);
+    }
+    const byAgent: Record<string, number> = {};
+    for (const [agent, vals] of Object.entries(byAgentMap)) {
+      byAgent[agent] = vals.reduce((a, b) => a + b, 0) / vals.length;
+    }
+
+    // By engine
+    const byEngineMap: Record<string, number[]> = {};
+    for (const t of trades) {
+      const engine = t.engine || t.source || 'unknown';
+      const r = t.r_multiple || 0;
+      if (!byEngineMap[engine]) byEngineMap[engine] = [];
+      byEngineMap[engine].push(r);
+    }
+    const byEngine: Record<string, number> = {};
+    for (const [engine, vals] of Object.entries(byEngineMap)) {
+      byEngine[engine] = vals.reduce((a, b) => a + b, 0) / vals.length;
+    }
+
+    return NextResponse.json({
+      net_r_30d: Math.round(netR * 10000) / 10000,
+      max_dd_30d: Math.round(maxDD * 10000) / 10000,
+      win_rate_30d: Math.round(winRate * 10000) / 10000,
+      total_trades_30d: totalTrades,
+      by_agent: Object.fromEntries(Object.entries(byAgent).map(([k, v]) => [k, Math.round(v * 10000) / 10000])),
+      by_engine: Object.fromEntries(Object.entries(byEngine).map(([k, v]) => [k, Math.round(v * 10000) / 10000])),
+    });
+  } catch (err) {
+    console.error('Performance attribution API error:', err);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
