@@ -78,6 +78,13 @@ _recent: dict[str, datetime] = {}
 # whatever was wrong at the broker.
 _blocked: dict[str, str] = {}
 
+# symbol:side:blocked_reason -> already logged to intraday_broker_log this session.
+# Session-scoped: a restart re-logs, because that is when you would expect a fresh
+# record of the block. Prevents the same latched block from writing one row every
+# 15-second cycle for the entire session — observed live as ~886 blocked rows
+# from ~59 symbols × 15 cycles each.
+_blocked_logged: set[str] = set()
+
 # The same, for causes that are not about a symbol AT ALL.
 #
 # An IP allowlist rejection, a bad api_key, a dead access_token — none of these
@@ -590,7 +597,19 @@ def place(req: OrderRequest, sb=None, notifier=None,
     if not pre.ok:
         logger.warning(f"  order BLOCKED [{pre.blocked_by}] {req.side} {req.quantity} "
                        f"{req.symbol}: {pre.message}")
-        _log(sb, req, "BLOCKED", None, pre.message, framework)
+        # Dedupe: only write to intraday_broker_log the first time this
+        # (symbol, side, reason) is blocked this session. Subsequent 15-second
+        # cycles hit the same latched block and used to write a duplicate row
+        # every time — ~886 rows/session observed live. Real broker failures
+        # (FAILED / BLOCKED_PERMANENT in the exception path below) still log
+        # every time because they are actual trade events.
+        dedup_key = f"{req.symbol}:{req.side}:{pre.blocked_by}"
+        if dedup_key not in _blocked_logged:
+            _blocked_logged.add(dedup_key)
+            _log(sb, req, "BLOCKED", None, pre.message, framework)
+        else:
+            logger.debug(f"  order BLOCKED (deduped) [{pre.blocked_by}] {req.side} {req.quantity} "
+                         f"{req.symbol}: already logged this session")
         return pre
 
     # ── PAPER: simulate the fill, skip the broker ───────────────────────────
