@@ -136,31 +136,36 @@ class EngineNewsSentimentAgent(EngineAgentBase):
                 "top_events": events[:5],
                 "timestamp": datetime.now().isoformat(),
             }
-            
+        
         except Exception as e:
             logger.error(f"News sentiment agent failed: {e}")
             return {"status": "error", "error": str(e)}
-    
+        
     def _fetch_recent_news(self, hours: int = 4) -> List[Dict]:
         """Fetch recent news from market_news table."""
         try:
             sb = get_supabase()
-            since = (datetime.now() - timedelta(hours=hours)).isoformat()
+            # Use date comparison instead of timestamp to avoid timezone issues
+            # Get news from the last N hours by using news_date (date field) and ingested_at
+            since_dt = datetime.now() - timedelta(hours=hours)
+            since_date = since_dt.date().isoformat()
             
-            # Try with published_at first, fallback to created_at
+            # market_news has: id, news_date, headline, source, category, impact_type, 
+            # parsed_sectors, parsed_symbols, magnitude, raw_url, ingested_at, sentiment, published_at, title
             try:
                 rows = sb.table("market_news").select(
-                    "id,title,summary,source,published_at,symbol,sector,sentiment"
-                ).gte("published_at", since).order("published_at", desc=True).limit(200).execute().data or []
+                    "id,headline,source,published_at,parsed_symbols,category,sentiment"
+                ).gte("news_date", since_date).order("published_at", desc=True).limit(200).execute().data or []
             except Exception:
-                # published_at column might not exist, try created_at
+                # Fallback to ingested_at
                 rows = sb.table("market_news").select(
-                    "id,title,summary,source,created_at,symbol,sector,sentiment"
-                ).gte("created_at", since).order("created_at", desc=True).limit(200).execute().data or []
-                # Rename created_at to published_at for consistency
+                    "id,headline,source,ingested_at,parsed_symbols,category,sentiment"
+                ).gte("ingested_at", (datetime.now() - timedelta(hours=hours)).isoformat()).order("ingested_at", desc=True).limit(200).execute().data or []
                 for r in rows:
-                    if "created_at" in r and "published_at" not in r:
-                        r["published_at"] = r["created_at"]
+                    if "ingested_at" in r and "published_at" not in r:
+                        r["published_at"] = r["ingested_at"]
+                    if "headline" in r and "title" not in r:
+                        r["title"] = r["headline"]
             
             return rows
         except Exception as e:
@@ -219,8 +224,9 @@ class EngineNewsSentimentAgent(EngineAgentBase):
     
     def _analyze_article(self, article: Dict) -> Dict:
         """Analyze single article for sentiment and events."""
-        title = (article.get("title") or "").lower()
-        summary = (article.get("summary") or "").lower()
+        # market_news uses 'headline' instead of 'title', no 'summary' field
+        title = (article.get("headline") or article.get("title") or "").lower()
+        summary = (article.get("summary") or article.get("description") or "").lower()
         text = f"{title} {summary}"
         
         # Rule-based sentiment
@@ -250,7 +256,7 @@ class EngineNewsSentimentAgent(EngineAgentBase):
         
         return {
             "id": article.get("id"),
-            "title": article.get("title"),
+            "title": article.get("headline") or article.get("title"),
             "source": article.get("source"),
             "published_at": article.get("published_at"),
             "symbols": symbols,

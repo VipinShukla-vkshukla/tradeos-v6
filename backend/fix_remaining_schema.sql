@@ -103,7 +103,7 @@ VALUES (
     'NEUTRAL', 15.0, 0.0, 50.0, 0, 0, 1.0, 50.0, 1.0, 50.0, 10.0,
     10, 3, FALSE, FALSE
 )
-ON CONFLICT (timestamp) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- Grant permissions
 GRANT SELECT, INSERT, UPDATE ON expiry_calendar TO anon, authenticated, service_role;

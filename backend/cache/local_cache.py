@@ -469,7 +469,7 @@ class _Builder:
             return self._execute_write()
         # unsupported operator -> live
         for op, col, val in self._filters:
-            if op in ("not_is",):
+            if op in ("not_is", "is"):
                 return _replay_live(self)
         if "(" in str(self._columns or ""):
             return _replay_live(self)
