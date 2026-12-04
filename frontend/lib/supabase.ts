@@ -135,6 +135,8 @@ const CACHE_READ_ALLOWLIST = new Set([
   'allocation_decisions',
   'intraday_broker_log',
   'swing_same_day_candidates',
+  'signal_log',
+  'lessons',
 ]);
 
 async function tryCacheRead<T>(

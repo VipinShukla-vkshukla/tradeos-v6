@@ -43,6 +43,8 @@ ALLOWED: dict[str, str] = {
     "allocation_decisions": "append",
     "intraday_broker_log": "append",
     "swing_same_day_candidates": "append",
+    "signal_log": "append",
+    "lessons": "snapshot",
 }
 
 WATERMARK_COL: dict[str, str] = {
@@ -51,6 +53,7 @@ WATERMARK_COL: dict[str, str] = {
     "allocation_decisions": "id",
     "intraday_broker_log": "id",
     "swing_same_day_candidates": "id",
+    "signal_log": "id",
 }
 
 SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
@@ -58,6 +61,7 @@ SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
     "sector_strength": ("date", "gte", 7),
     "master_shortlist": ("date", "gte", 7),
     "swing_same_day_candidates": ("date", "eq", 0),
+    "lessons": ("created_at", "gte", 90),
 }
 
 APPEND_SYNC_WINDOW_DAYS = 7
@@ -67,6 +71,7 @@ APPEND_DATE_COL: dict[str, str] = {
     "allocation_decisions": "executed_at",
     "intraday_broker_log": "ts",
     "swing_same_day_candidates": "date",
+    "signal_log": "date",
 }
 APPEND_DATE_WINDOW: dict[str, int] = {
     "intraday_setups": 7,
@@ -74,6 +79,7 @@ APPEND_DATE_WINDOW: dict[str, int] = {
     "allocation_decisions": 90,
     "intraday_broker_log": 1,
     "swing_same_day_candidates": 1,
+    "signal_log": 30,
 }
 SNAPSHOT_RETRY_SEC = 60
 SNAPSHOT_TTL_SEC = 24 * 3600   # session-long, invalidated on date change

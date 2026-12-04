@@ -39,6 +39,8 @@ const ALLOWED = new Set([
   'allocation_decisions',
   'intraday_broker_log',
   'swing_same_day_candidates',
+  'signal_log',
+  'lessons',
 ]);
 
 const SNAPSHOT_TTL_SEC = 24 * 3600;
@@ -46,7 +48,7 @@ const APPEND_TTL_SEC = 300;
 const SNAPSHOT_RETRY_SEC = 60;
 const SNAPSHOT_TABLES = new Set([
   'stock_data_daily', 'sector_strength', 'market_regime', 'master_shortlist',
-  'safety_lists', 'nse_holidays', 'event_calendar',
+  'safety_lists', 'nse_holidays', 'event_calendar', 'lessons',
 ]);
 
 function dbPath(): string | null {
