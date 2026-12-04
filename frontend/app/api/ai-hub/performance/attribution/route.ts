@@ -19,9 +19,10 @@ export async function GET(request: Request) {
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
     // Get closed positions with agent attribution
+    // Use 'source' column (engine name) and 'strategy' for attribution
     const { data: closed, error } = await supabase
       .from('closed_positions')
-      .select('source, engine, r_multiple, realized_pnl, exit_date, agent_name')
+      .select('source, strategy, r_multiple, realized_pnl, exit_date')
       .gte('exit_date', since);
 
     if (error) {
@@ -61,10 +62,10 @@ export async function GET(request: Request) {
       if (dd > maxDD) maxDD = dd;
     }
 
-    // By agent
+    // By agent (using source as agent identifier)
     const byAgentMap: Record<string, number[]> = {};
     for (const t of trades) {
-      const agent = t.agent_name || t.source || 'unknown';
+      const agent = t.source || 'unknown';
       const r = t.r_multiple || 0;
       if (!byAgentMap[agent]) byAgentMap[agent] = [];
       byAgentMap[agent].push(r);
@@ -74,17 +75,17 @@ export async function GET(request: Request) {
       byAgent[agent] = vals.reduce((a, b) => a + b, 0) / vals.length;
     }
 
-    // By engine
-    const byEngineMap: Record<string, number[]> = {};
+    // By strategy
+    const byStrategyMap: Record<string, number[]> = {};
     for (const t of trades) {
-      const engine = t.engine || t.source || 'unknown';
+      const strategy = t.strategy || 'unknown';
       const r = t.r_multiple || 0;
-      if (!byEngineMap[engine]) byEngineMap[engine] = [];
-      byEngineMap[engine].push(r);
+      if (!byStrategyMap[strategy]) byStrategyMap[strategy] = [];
+      byStrategyMap[strategy].push(r);
     }
-    const byEngine: Record<string, number> = {};
-    for (const [engine, vals] of Object.entries(byEngineMap)) {
-      byEngine[engine] = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const byStrategy: Record<string, number> = {};
+    for (const [strategy, vals] of Object.entries(byStrategyMap)) {
+      byStrategy[strategy] = vals.reduce((a, b) => a + b, 0) / vals.length;
     }
 
     return NextResponse.json({
@@ -93,7 +94,7 @@ export async function GET(request: Request) {
       win_rate_30d: Math.round(winRate * 10000) / 10000,
       total_trades_30d: totalTrades,
       by_agent: Object.fromEntries(Object.entries(byAgent).map(([k, v]) => [k, Math.round(v * 10000) / 10000])),
-      by_engine: Object.fromEntries(Object.entries(byEngine).map(([k, v]) => [k, Math.round(v * 10000) / 10000])),
+      by_strategy: Object.fromEntries(Object.entries(byStrategy).map(([k, v]) => [k, Math.round(v * 10000) / 10000])),
     });
   } catch (err) {
     console.error('Performance attribution API error:', err);

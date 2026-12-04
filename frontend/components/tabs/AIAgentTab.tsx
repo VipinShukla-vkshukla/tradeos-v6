@@ -392,14 +392,14 @@ export function AIAgentTab() {
               )}
             </div>
             <div>
-              <h4 className="font-medium mb-2 text-sm">By Engine</h4>
-              {Object.keys(performance.by_engine).length === 0 ? (
-                <p className="text-sm text-muted-foreground py-4">No engine performance data yet</p>
+              <h4 className="font-medium mb-2 text-sm">By Strategy</h4>
+              {Object.keys(performance.by_strategy || {}).length === 0 ? (
+                <p className="text-sm text-muted-foreground py-4">No strategy performance data yet</p>
               ) : (
                 <div className="space-y-1 text-sm">
-                  {Object.entries(performance.by_engine).map(([engine, avgR]) => (
-                    <div key={engine} className="flex justify-between py-1 border-b border-border/50">
-                      <span className="text-muted-foreground">{engine}</span>
+                  {Object.entries(performance.by_strategy || {}).map(([strategy, avgR]) => (
+                    <div key={strategy} className="flex justify-between py-1 border-b border-border/50">
+                      <span className="text-muted-foreground">{strategy}</span>
                       <span className={`${avgR >= 0 ? 'text-emerald-400' : 'text-red-400'} font-mono`}>
                         {avgR.toFixed(4)}
                       </span>
