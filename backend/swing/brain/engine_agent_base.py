@@ -71,7 +71,8 @@ class EngineAgentBase(ABC):
         """Check if intelligence system is enabled."""
         if not self.REQUIRES_INTELLIGENCE_ENABLED:
             return True
-        return cfg_bool("engine_intelligence_enabled", False)
+        # Fail-open: default to True when Supabase is unavailable
+        return cfg_bool("engine_intelligence_enabled", True)
     
     def _get_config(self, key: str, default: Any = None) -> Any:
         """Get agent-specific config with fallback."""

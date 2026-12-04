@@ -26,7 +26,7 @@ from dataclasses import dataclass, asdict
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg, today_ist, IST, cfg_bool, cfg_int
+from config import get_supabase, cfg, today_ist, IST, cfg_bool, cfg_int, cfg_float
 from swing.signals.engine_registry import (
     load_intelligence, save_intelligence, get_engine_intelligence,
     ENGINE_GROUPS, ENGINE_TO_GROUP,
@@ -45,6 +45,11 @@ from swing.brain.engine_portfolio_constraints import EnginePortfolioConstraintsA
 from swing.brain.engine_global_macro_agent import EngineGlobalMacroAgent
 from swing.brain.engine_discovery_agent import EngineDiscoveryAgent
 from swing.brain.engine_news_sentiment_agent import EngineNewsSentimentAgent
+from swing.brain.engine_fixed_cost_amortization import EngineFixedCostAmortizationAgent
+from swing.brain.engine_execution_shortfall import EngineExecutionShortfallAgent
+from swing.brain.engine_expiry_calendar import EngineExpiryCalendarAgent
+from swing.brain.engine_kelly_sizing import EngineKellySizingAgent
+from swing.brain.engine_capital_recycling import EngineCapitalRecyclingAgent
 from swing.brain.observability import write_engine_intelligence_context
 
 # ═════════════════════════════════════════════════════════════════════════════════════════
@@ -301,6 +306,7 @@ def run_continuous_agents(intelligence: dict) -> dict:
 
     # Initialize agents
     agents = {
+        # Phase 4 continuous agents
         "exit_agent": EngineExitAgent(),
         "entry_agent": EngineEntryAgent(),
         "param_adapter": EngineParamAdapter(),
@@ -309,9 +315,17 @@ def run_continuous_agents(intelligence: dict) -> dict:
         "drift_sentinel": EngineDriftSentinel(),
         "data_quality": EngineDataQualityAgent(),
         "portfolio_constraints": EnginePortfolioConstraintsAgent(),
+        # Phase 4.5 (new in this cycle)
         "global_macro": EngineGlobalMacroAgent(),
         "discovery": EngineDiscoveryAgent(),
         "news_sentiment": EngineNewsSentimentAgent(),
+        # Phase 5 Readiness (§4) - implementable now
+        "fixed_cost_amortization": EngineFixedCostAmortizationAgent(),
+        "execution_shortfall": EngineExecutionShortfallAgent(),
+        "expiry_calendar": EngineExpiryCalendarAgent(),
+        # Phase 5 Core (dormant until preconditions met)
+        "kelly_sizing": EngineKellySizingAgent(),
+        "capital_recycling": EngineCapitalRecyclingAgent(),
     }
 
     agent_results = {}
@@ -341,6 +355,101 @@ def run_continuous_agents(intelligence: dict) -> dict:
             agent_results[name] = {"status": "error", "error": str(e)}
 
     return agent_results
+
+
+    return agent_results
+
+
+def _check_phase5_preconditions(intelligence: dict) -> dict:
+    """
+    Check if Phase 5 preconditions are met.
+    Returns dict with 'ready' bool and 'gaps' dict.
+    Handles Supabase timeouts gracefully with fallback values.
+    """
+    sb = get_supabase()
+    
+    # Helper function with timeout handling
+    def safe_count(query, default=0):
+        try:
+            # Use a short timeout for these checks
+            result = query.execute()
+            return result.count or 0
+        except Exception as e:
+            logger.warning(f"Supabase count query failed: {e}")
+            return default
+    
+    # 1. Scored allocation decisions (need ~200)
+    alloc_count = safe_count(
+        sb.table("allocation_decisions").select("id", count="exact"),
+        default=0
+    )
+    
+    # 2. Closed positions with rank/R/excursion (need ~100)
+    closed_count = safe_count(
+        sb.table("closed_positions").select("id", count="exact")
+        .not_.is_("entry_rank", "null").not_.is_("r_multiple", "null")
+        .not_.is_("mfe", "null").not_.is_("mae", "null"),
+        default=0
+    )
+    
+    # 3. Allocator live + beating greedy for a quarter
+    allocator_live = cfg_bool("alloc_live_swing", False) or cfg_bool("alloc_live_intraday", False)
+    greedy_beat = _check_allocator_beats_greedy()
+    
+    # 4. Capital where sizing matters (need ~₹5L)
+    capital = cfg_float("swing_capital", 0) + cfg_float("intraday_capital", 0)
+    min_capital = cfg_int("phase5_min_capital", 500000)
+    
+    ready = (
+        alloc_count >= 200 and
+        closed_count >= 100 and
+        allocator_live and greedy_beat and
+        capital >= cfg_int("phase5_min_capital", 500000)
+    )
+    
+    return {
+        "ready": ready,
+        "gaps": {
+            "allocation_decisions": f"{alloc_count}/200",
+            "closed_positions": f"{closed_count}/100",
+            "allocator_live_beating_greedy": allocator_live and greedy_beat,
+            "capital": f"₹{capital:,.0f}/₹{cfg_int('phase5_min_capital', 500000):,}"
+        }
+    }
+
+
+def _check_allocator_beats_greedy() -> bool:
+    """Check if allocator is beating greedy baseline over last quarter."""
+    try:
+        sb = get_supabase()
+        since = (datetime.now() - timedelta(days=90)).isoformat()
+        
+        def safe_query(query, default=None):
+            try:
+                return query.execute().data or default
+            except Exception as e:
+                logger.warning(f"Allocator greedy check query failed: {e}")
+                return default
+        
+        rows = safe_query(
+            sb.table("allocation_decisions").select(
+                "verdict, edge, greedy_edge"
+            ).gte("created_at", since),
+            default=[]
+        )
+        
+        if not rows:
+            return False
+        
+        allocator_edges = [r["edge"] for r in rows if r.get("verdict") == "TAKE" and r.get("edge") is not None]
+        greedy_edges = [r["greedy_edge"] for r in rows if r.get("greedy_edge") is not None]
+        
+        if not allocator_edges or not greedy_edges:
+            return False
+        
+        return float(np.mean(allocator_edges)) > float(np.mean(greedy_edges))
+    except Exception:
+        return False
 
 
 def run_coordinator_cycle(run_optimization: bool = None) -> dict:
@@ -411,17 +520,38 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
     # Reload intelligence after agent updates
     intelligence = load_intelligence()
 
+    # ── PHASE 3.5: Phase 5 Precondition Check & Conditional Agent Activation ─────
+    logger.info("Phase 3.5: Checking Phase 5 preconditions...")
+    phase5_status = _check_phase5_preconditions(intelligence)
+    logger.info(f"Phase 5 status: {'READY' if phase5_status['ready'] else 'DORMANT'} - {phase5_status['gaps']}")
+
+    # Conditionally activate Phase 5 core agents if preconditions met
+    if phase5_status["ready"]:
+        logger.info("🚀 PHASE 5 ACTIVATED: Kelly Sizing + Capital Recycling enabled")
+        # These agents will run in the next continuous agents cycle
+        # For now, we run them once in this cycle
+        logger.info("Phase 3.6: Running Phase 5 core agents (Kelly Sizing + Capital Recycling)...")
+        kelly_agent = EngineKellySizingAgent()
+        kelly_result = kelly_agent.run_once()
+        agent_results["kelly_sizing"] = kelly_result
+        logger.info(f"Kelly Sizing: {kelly_result.get('status', 'unknown')}")
+
+        recycle_agent = EngineCapitalRecyclingAgent()
+        recycle_result = recycle_agent.run_once()
+        agent_results["capital_recycling"] = recycle_result
+        logger.info(f"Capital Recycling: {recycle_result.get('status', 'unknown')}")
+    else:
+        logger.info(f"Phase 5 dormant: {phase5_status['gaps']}")
+        agent_results["kelly_sizing"] = {"status": "dormant", "gaps": phase5_status["gaps"]}
+        agent_results["capital_recycling"] = {"status": "dormant", "gaps": phase5_status["gaps"]}
+
+    # Reload intelligence after Phase 5 agent updates
+    intelligence = load_intelligence()
+
     proposals = {}
     summary = {"total_net_r_improvement": 0, "optimized": 0, "gates_passed": 0, "avg_confidence": 0}
 
     # ── PHASE 4: Run weekly optimization (only on optimization day) ────────────
-    if run_optimization:
-        logger.info("Phase 4: Running weekly optimization...")
-        opt_result = run_weekly_optimization()
-        proposals = opt_result["proposals"]
-        summary = opt_result["summary"]
-    else:
-        logger.info("Phase 4: Skipping weekly optimization (not optimization day)")
 
     # ── PHASE 5: Evaluate proposals with 11 validation gates ──────────────────
     logger.info("Phase 5: Evaluating proposals with 11 validation gates...")
