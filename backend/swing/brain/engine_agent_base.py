@@ -86,6 +86,7 @@ class EngineAgentBase(ABC):
         """
         Check if we're within NSE trading hours on a valid trading day.
         Returns False on weekends, holidays, and outside 09:15-15:30 IST.
+        Uses nse_holidays table for holiday calendar.
         """
         try:
             from config import today_ist, IST
@@ -95,10 +96,10 @@ class EngineAgentBase(ABC):
             if now.weekday() >= 5:  # Saturday=5, Sunday=6
                 return False
             
-            # Holiday check via system_config
+            # Holiday check via nse_holidays table
             today_str = today_ist().isoformat()
-            holiday = self.sb.table("system_config").select("value").eq("key", f"holiday_{today_str}").execute().data
-            if holiday and holiday[0].get("value") == "true":
+            holiday = self.sb.table("nse_holidays").select("date").eq("date", today_str).execute().data
+            if holiday:
                 return False
             
             # Trading hours: 09:15 - 15:30 IST

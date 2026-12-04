@@ -44,6 +44,7 @@ from swing.brain.engine_data_quality import EngineDataQualityAgent
 from swing.brain.engine_portfolio_constraints import EnginePortfolioConstraintsAgent
 from swing.brain.engine_global_macro_agent import EngineGlobalMacroAgent
 from swing.brain.engine_discovery_agent import EngineDiscoveryAgent
+from swing.brain.engine_news_sentiment_agent import EngineNewsSentimentAgent
 from swing.brain.observability import write_engine_intelligence_context
 
 # ═════════════════════════════════════════════════════════════════════════════════════════
@@ -310,6 +311,7 @@ def run_continuous_agents(intelligence: dict) -> dict:
         "portfolio_constraints": EnginePortfolioConstraintsAgent(),
         "global_macro": EngineGlobalMacroAgent(),
         "discovery": EngineDiscoveryAgent(),
+        "news_sentiment": EngineNewsSentimentAgent(),
     }
 
     agent_results = {}

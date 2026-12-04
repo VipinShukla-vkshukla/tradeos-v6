@@ -1,0 +1,99 @@
+name: ML Regime Classifier Auto-Retrain
+
+on:
+  schedule:
+    # Every Sunday at 2:30 AM UTC (8:00 AM IST) - after weekend, before market week
+    - cron: '30 2 * * 0'
+  workflow_dispatch:  # Allow manual trigger
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    
+    env:
+      PYTHONPATH: ${{ github.workspace }}/backend
+      
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      
+      - name: Install dependencies
+        run: |
+          cd backend
+          pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Verify environment variables
+        run: |
+          echo "SUPABASE_URL: ${{ secrets.SUPABASE_URL != '' && 'SET' || 'MISSING' }}"
+          echo "SUPABASE_KEY: ${{ secrets.SUPABASE_KEY != '' && 'SET' || 'MISSING' }}"
+          echo "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' && 'SET' || 'MISSING' }}"
+      
+      - name: Run regime classifier training
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+        run: |
+          cd backend
+          python -m ai.providers.ml_regime_classifier --train
+      
+      - name: Verify model was saved
+        run: |
+          cd backend
+          python -c "
+          from ai.providers.ml_regime_classifier import MLRegimeClassifier
+          clf = MLRegimeClassifier()
+          print(f'Model loaded: {clf.model is not None}')
+          print(f'Classes: {clf.classes_ if hasattr(clf, \"classes_\") else \"N/A\"}')
+          "
+      
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "::error::ML Regime Classifier retraining failed. Check workflow logs."
+          # Could add Telegram/Slack notification here
+
+  # Optional: Run evaluation after retrain
+  evaluate:
+    needs: retrain
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: always()
+    
+    env:
+      PYTHONPATH: ${{ github.workspace }}/backend
+      
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      
+      - name: Install dependencies
+        run: |
+          cd backend
+          pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Run evaluation on recent data
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          cd backend
+          python -m ai.providers.ml_regime_classifier --evaluate --days 60
+        continue-on-error: true
