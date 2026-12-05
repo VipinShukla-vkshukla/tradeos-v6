@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { spawn } from 'child_process';
+import path from 'path';
+import fs from 'fs';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -8,6 +10,22 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const supabase = supabaseUrl && supabaseAnonKey 
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
+
+// Find project root (where backend package exists)
+function findProjectRoot(): string {
+  let currentDir = process.cwd();
+  while (currentDir !== path.parse(currentDir).root) {
+    const backendPath = path.join(currentDir, 'backend');
+    if (fs.existsSync(backendPath)) {
+      return currentDir;
+    }
+    currentDir = path.dirname(currentDir);
+  }
+  // Fallback to cwd
+  return process.cwd();
+}
+
+const PROJECT_ROOT = findProjectRoot();
 
 const AGENT_MAP: Record<string, string> = {
   'engine_exit_agent': 'engine_exit_agent',
@@ -35,19 +53,19 @@ function runAgentModule(agentModule: string): Promise<{ success: boolean; output
   return new Promise((resolve) => {
     const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
     console.log('[Agent Run] Spawning:', pythonCmd, '-m', `backend.swing.brain.${agentModule}`, '--once');
-    console.log('[Agent Run] CWD:', process.cwd());
-    console.log('[Agent Run] PYTHONPATH:', process.cwd());
+    console.log('[Agent Run] CWD:', PROJECT_ROOT);
+    console.log('[Agent Run] PYTHONPATH:', PROJECT_ROOT);
     
     // Use PYTHONWARNINGS=ignore to suppress warnings that might go to stderr
     const env = { 
       ...process.env, 
-      PYTHONPATH: process.cwd(),
+      PYTHONPATH: PROJECT_ROOT,
       PYTHONWARNINGS: 'ignore',
       PYTHONUNBUFFERED: '1',
     };
     
     const child = spawn(pythonCmd, ['-m', `backend.swing.brain.${agentModule}`, '--once'], {
-      cwd: process.cwd(),
+      cwd: PROJECT_ROOT,
       env,
       // On Windows, use shell to find python in PATH
       shell: process.platform === 'win32',
