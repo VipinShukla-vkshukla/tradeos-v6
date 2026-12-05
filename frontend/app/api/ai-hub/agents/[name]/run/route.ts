@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { spawn } from 'child_process';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -27,6 +28,50 @@ const AGENT_MAP: Record<string, string> = {
   'engine_capital_recycling': 'engine_capital_recycling',
 };
 
+// Store running processes to prevent duplicate runs
+const runningAgents = new Set<string>();
+
+function runAgentModule(agentModule: string): Promise<{ success: boolean; output: string; error?: string }> {
+  return new Promise((resolve) => {
+    const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+    const child = spawn(pythonCmd, ['-m', `backend.swing.brain.${agentModule}`, '--once'], {
+      cwd: process.cwd(),
+      env: { ...process.env, PYTHONPATH: process.cwd() },
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    child.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve({ success: true, output: stdout });
+      } else {
+        resolve({ success: false, output: stdout, error: stderr || `Process exited with code ${code}` });
+      }
+    });
+
+    child.on('error', (err) => {
+      resolve({ success: false, output: stdout, error: `Failed to spawn: ${err.message}` });
+    });
+
+    // Timeout after 5 minutes
+    setTimeout(() => {
+      if (!child.killed) {
+        child.kill('SIGTERM');
+        resolve({ success: false, output: stdout, error: 'Timeout after 5 minutes' });
+      }
+    }, 300000);
+  });
+}
+
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ name: string }> }
@@ -42,40 +87,69 @@ export async function POST(
       );
     }
 
-    if (!supabase) {
+    if (runningAgents.has(agentKey)) {
       return NextResponse.json(
-        { error: 'Supabase not configured' },
-        { status: 500 }
-      );
-    }
-    
-    // Trigger agent run by updating its heartbeat
-    // The actual agent runner picks up 'pending' status on its next cycle
-    const { error } = await supabase
-      .from('agent_heartbeats')
-      .upsert({
-        agent_name: AGENT_MAP[agentKey],
-        status: 'pending',
-        last_run: new Date().toISOString(),
-        metadata: { manual_trigger: true, triggered_at: new Date().toISOString() },
-      });
-
-    if (error) {
-      console.error('Agent trigger error:', error);
-      return NextResponse.json(
-        { error: 'Failed to trigger agent' },
-        { status: 500 }
+        { error: `Agent ${name} is already running` },
+        { status: 409 }
       );
     }
 
-    return NextResponse.json({ 
-      success: true, 
-      message: `Agent ${name} triggered. Will run on next cycle.` 
-    });
+    runningAgents.add(agentKey);
+
+    try {
+      // Execute the agent module directly
+      const result = await runAgentModule(AGENT_MAP[agentKey]);
+
+      if (result.success) {
+        // Update heartbeat with success
+        if (supabase) {
+          await supabase
+            .from('agent_heartbeats')
+            .upsert({
+              agent_name: AGENT_MAP[agentKey],
+              status: 'healthy',
+              last_run: new Date().toISOString(),
+              last_success: new Date().toISOString(),
+              metadata: { manual_trigger: true, triggered_at: new Date().toISOString() },
+            });
+        }
+
+        return NextResponse.json({ 
+          success: true, 
+          message: `Agent ${name} completed successfully`,
+          output: result.output.slice(-2000), // Return last 2000 chars
+        });
+      } else {
+        // Update heartbeat with error
+        if (supabase) {
+          await supabase
+            .from('agent_heartbeats')
+            .upsert({
+              agent_name: AGENT_MAP[agentKey],
+              status: 'unhealthy',
+              last_run: new Date().toISOString(),
+              last_error: result.error || 'Unknown error',
+              metadata: { manual_trigger: true, triggered_at: new Date().toISOString() },
+            });
+        }
+
+        return NextResponse.json(
+          { 
+            success: false, 
+            error: result.error || 'Agent execution failed',
+            output: result.output.slice(-2000),
+          },
+          { status: 500 }
+        );
+      }
+    } finally {
+      runningAgents.delete(agentKey);
+    }
   } catch (error) {
+    runningAgents.delete(agentKey);
     console.error('Agent run error:', error);
     return NextResponse.json(
-      { error: 'Failed to run agent' },
+      { error: `Failed to run agent: ${error instanceof Error ? error.message : 'Unknown error'}` },
       { status: 500 }
     );
   }
