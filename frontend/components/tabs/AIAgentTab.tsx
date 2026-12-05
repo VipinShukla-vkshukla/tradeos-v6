@@ -53,19 +53,31 @@ interface AgentRunResponse {
 }
 
 const AGENT_GROUPS = {
-  'Phase 4 Core': [
-    'engine_exit_agent', 'engine_entry_agent', 'engine_param_adapter',
-    'engine_regime_embedding', 'engine_risk_budget', 'engine_drift_sentinel',
-    'engine_data_quality', 'engine_portfolio_constraints',
+  'Pre-Trade Intelligence': [
+    'engine_global_macro',    // Market regime & macro analysis
+    'engine_news_sentiment',  // Multi-source sentiment (news + FII/DII + outcomes)
+    'engine_discovery',       // Pattern discovery from trade history
   ],
-  'Phase 4.5 (New)': [
-    'engine_global_macro', 'engine_discovery', 'engine_news_sentiment',
+  'Entry & Signal Optimization': [
+    'engine_entry_agent',     // Entry zone & trigger optimization
+    'engine_param_adapter',   // Bayesian parameter adaptation
   ],
-  'Phase 5 Readiness': [
-    'engine_fixed_cost_amortization', 'engine_execution_shortfall', 'engine_expiry_calendar',
+  'Position Sizing & Risk Management': [
+    'engine_risk_budget',          // Capital allocation & drawdown scaling
+    'engine_portfolio_constraints', // Sector/industry/correlation limits
+    'engine_kelly_sizing',         // Kelly criterion sizing (dormant)
+    'engine_capital_recycling',    // Capital reallocation (dormant)
   ],
-  'Phase 5 Core (Dormant)': [
-    'engine_kelly_sizing', 'engine_capital_recycling',
+  'Trade Execution & Exit Management': [
+    'engine_exit_agent',           // Trailing stops, profit targets, time exits
+    'engine_execution_shortfall',  // Slippage measurement & haircuts
+    'engine_fixed_cost_amortization', // Cost drag per trade
+  ],
+  'Monitoring & Quality Assurance': [
+    'engine_drift_sentinel',       // Performance drift detection
+    'engine_data_quality',         // Data integrity validation
+    'engine_regime_embedding',     // Real-time regime detection
+    'engine_expiry_calendar',      // F&O expiry calendar
   ],
 };
 
@@ -86,6 +98,25 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   'engine_expiry_calendar': 'Expiry Calendar',
   'engine_kelly_sizing': 'Kelly Sizing',
   'engine_capital_recycling': 'Capital Recycling',
+};
+
+const AGENT_LIFECYCLE_STAGE: Record<string, string> = {
+  'engine_global_macro': 'Pre-Trade',
+  'engine_news_sentiment': 'Pre-Trade',
+  'engine_discovery': 'Pre-Trade',
+  'engine_entry_agent': 'Entry',
+  'engine_param_adapter': 'Entry',
+  'engine_risk_budget': 'Sizing/Risk',
+  'engine_portfolio_constraints': 'Sizing/Risk',
+  'engine_kelly_sizing': 'Sizing/Risk',
+  'engine_capital_recycling': 'Sizing/Risk',
+  'engine_exit_agent': 'Execution/Exit',
+  'engine_execution_shortfall': 'Execution/Exit',
+  'engine_fixed_cost_amortization': 'Execution/Exit',
+  'engine_drift_sentinel': 'Monitoring',
+  'engine_data_quality': 'Monitoring',
+  'engine_regime_embedding': 'Monitoring',
+  'engine_expiry_calendar': 'Monitoring',
 };
 
 const AGENT_DESCRIPTIONS: Record<string, string> = {
@@ -254,6 +285,12 @@ function AgentCard({
             lastRun={health?.last_run || null}
             consecutiveFailures={health?.consecutive_failures || 0}
           />
+          {AGENT_LIFECYCLE_STAGE[agent] && (
+            <Badge variant="outline" className="text-xs h-5 px-2 gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+              {AGENT_LIFECYCLE_STAGE[agent]}
+            </Badge>
+          )}
         </div>
       </div>
 
@@ -591,6 +628,7 @@ export function AIAgentTab() {
                   <thead>
                     <tr className="border-b border-border/30 bg-muted/50">
                       <th className="py-2 px-3 text-left font-medium text-muted-foreground">Agent</th>
+                      <th className="py-2 px-3 text-center font-medium text-muted-foreground">Stage</th>
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">Status</th>
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">Last Run</th>
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">Avg Duration</th>
@@ -627,6 +665,13 @@ export function AIAgentTab() {
                           <td className="py-3 px-3">
                             <div className="font-medium text-sm">{displayName}</div>
                             <div className="text-xs text-muted-foreground">{agent}</div>
+                          </td>
+                          <td className="py-3 px-3 text-center">
+                            {AGENT_LIFECYCLE_STAGE[agent] && (
+                              <Badge variant="outline" className="text-xs h-5 px-2">
+                                {AGENT_LIFECYCLE_STAGE[agent]}
+                              </Badge>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-center">
                             <StatusBadge 
