@@ -78,11 +78,28 @@ export async function POST(
 ) {
   try {
     const { name } = await params;
-    const agentKey = name.replace('-', '_');
+    console.log('[Agent Run] Requested agent:', name);
     
-    if (!AGENT_MAP[agentKey]) {
+    // Try multiple key formats for flexibility
+    const possibleKeys = [
+      name,
+      name.replace('-', '_'),
+      name.replace('_', '-'),
+    ];
+    
+    let agentKey: string | null = null;
+    for (const key of possibleKeys) {
+      if (AGENT_MAP[key]) {
+        agentKey = key;
+        break;
+      }
+    }
+    
+    console.log('[Agent Run] Possible keys:', possibleKeys, 'Found:', agentKey, 'Available:', Object.keys(AGENT_MAP));
+    
+    if (!agentKey) {
       return NextResponse.json(
-        { error: `Unknown agent: ${name}` },
+        { error: `Unknown agent: ${name}. Available: ${Object.keys(AGENT_MAP).join(', ')}` },
         { status: 404 }
       );
     }
