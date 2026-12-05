@@ -38,9 +38,19 @@ function runAgentModule(agentModule: string): Promise<{ success: boolean; output
     console.log('[Agent Run] CWD:', process.cwd());
     console.log('[Agent Run] PYTHONPATH:', process.cwd());
     
+    // Use PYTHONWARNINGS=ignore to suppress warnings that might go to stderr
+    const env = { 
+      ...process.env, 
+      PYTHONPATH: process.cwd(),
+      PYTHONWARNINGS: 'ignore',
+      PYTHONUNBUFFERED: '1',
+    };
+    
     const child = spawn(pythonCmd, ['-m', `backend.swing.brain.${agentModule}`, '--once'], {
       cwd: process.cwd(),
-      env: { ...process.env, PYTHONPATH: process.cwd() },
+      env,
+      // On Windows, use shell to find python in PATH
+      shell: process.platform === 'win32',
     });
 
     let stdout = '';
@@ -52,17 +62,35 @@ function runAgentModule(agentModule: string): Promise<{ success: boolean; output
 
     child.stderr.on('data', (data) => {
       stderr += data.toString();
-      console.log('[Agent Run] stderr:', data.toString());
+      // Log only first 500 chars of stderr to avoid noise
+      const logMsg = data.toString().slice(0, 500);
+      if (!logMsg.includes('INFO') && !logMsg.includes('WARNING') && !logMsg.includes('FutureWarning')) {
+        console.log('[Agent Run] stderr:', logMsg);
+      }
     });
 
     child.on('close', (code) => {
       console.log('[Agent Run] Process exited with code:', code);
       console.log('[Agent Run] stdout length:', stdout.length);
       console.log('[Agent Run] stderr length:', stderr.length);
+      
+      // Consider success if exit code is 0, regardless of stderr content
+      // (stderr often contains loguru INFO/WARNING logs)
       if (code === 0) {
-        resolve({ success: true, output: stdout });
+        // Filter out common log patterns from output
+        const cleanOutput = stdout
+          .split('\n')
+          .filter(line => !line.includes('| INFO     |') && !line.includes('| WARNING  |') && !line.includes('FutureWarning'))
+          .join('\n');
+        resolve({ success: true, output: cleanOutput, stderr: stderr.slice(0, 1000) });
       } else {
-        resolve({ success: false, output: stdout, error: stderr || `Process exited with code ${code}` });
+        // Filter stderr for actual errors
+        const errorLines = stderr
+          .split('\n')
+          .filter(line => line.includes('Error') || line.includes('Exception') || line.includes('Traceback') || line.includes('error:'))
+          .join('\n')
+          .slice(0, 2000);
+        resolve({ success: false, output: stdout, error: errorLines || stderr.slice(0, 2000) || `Process exited with code ${code}` });
       }
     });
 
