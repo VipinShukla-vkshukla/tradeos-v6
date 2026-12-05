@@ -34,6 +34,10 @@ const runningAgents = new Set<string>();
 function runAgentModule(agentModule: string): Promise<{ success: boolean; output: string; error?: string }> {
   return new Promise((resolve) => {
     const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+    console.log('[Agent Run] Spawning:', pythonCmd, '-m', `backend.swing.brain.${agentModule}`, '--once');
+    console.log('[Agent Run] CWD:', process.cwd());
+    console.log('[Agent Run] PYTHONPATH:', process.cwd());
+    
     const child = spawn(pythonCmd, ['-m', `backend.swing.brain.${agentModule}`, '--once'], {
       cwd: process.cwd(),
       env: { ...process.env, PYTHONPATH: process.cwd() },
@@ -48,9 +52,13 @@ function runAgentModule(agentModule: string): Promise<{ success: boolean; output
 
     child.stderr.on('data', (data) => {
       stderr += data.toString();
+      console.log('[Agent Run] stderr:', data.toString());
     });
 
     child.on('close', (code) => {
+      console.log('[Agent Run] Process exited with code:', code);
+      console.log('[Agent Run] stdout length:', stdout.length);
+      console.log('[Agent Run] stderr length:', stderr.length);
       if (code === 0) {
         resolve({ success: true, output: stdout });
       } else {
@@ -59,6 +67,7 @@ function runAgentModule(agentModule: string): Promise<{ success: boolean; output
     });
 
     child.on('error', (err) => {
+      console.error('[Agent Run] Spawn error:', err);
       resolve({ success: false, output: stdout, error: `Failed to spawn: ${err.message}` });
     });
 
