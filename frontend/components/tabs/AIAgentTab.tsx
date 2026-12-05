@@ -4,15 +4,14 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   Brain, Activity, AlertTriangle, CheckCircle, XCircle, 
   Clock, Zap, BarChart2, TrendingUp, TrendingDown,
-  Settings, RefreshCw, AlertCircle, Play, Pause, 
-  Loader2, Shield, Cpu, Zap as ZapIcon,
+  Settings, RefreshCw, AlertCircle, 
+  Shield, Cpu, Zap as ZapIcon,
   ArrowUpRight, ArrowDownRight, Minus,
   ChevronDown, ChevronUp
 } from 'lucide-react';
 import { Panel, KPICard } from '@/components/core/Panel';
 import { DataGuard, SkeletonKPI, SkeletonCard } from '@/components/core/DataGuard';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { formatDate } from '@/lib/formatters';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
@@ -214,22 +213,17 @@ function AgentCard({
   agent, 
   health, 
   performanceByAgent,
-  configFlags,
-  onRun,
-  runningAgents
+  configFlags
 }: { 
   agent: string;
   health: AgentHealth | null;
   performanceByAgent: Record<string, number>;
   configFlags: AgentConfig[];
-  onRun: (agent: string) => void;
-  runningAgents: Set<string>;
 }) {
   const displayName = AGENT_DISPLAY_NAMES[agent] || agent.replace('engine_', '').replace(/_/g, ' ');
   const description = AGENT_DESCRIPTIONS[agent] || '';
   const isEnabled = configFlags.find(f => f.key === `${agent}_enabled`)?.value ?? true;
   const status = health?.status || (isEnabled ? 'healthy' : 'disabled');
-  const isRunning = runningAgents.has(agent);
   
   const perfKeys = [
     health?.agent_name,
@@ -260,11 +254,6 @@ function AgentCard({
     } catch {
       return iso;
     }
-  };
-
-  const handleRun = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onRun(agent);
   };
 
   return (
@@ -319,32 +308,11 @@ function AgentCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 pt-2 border-t border-border/30">
-        <Button
-          variant={isEnabled ? (isRunning ? 'secondary' : 'default') : 'outline'}
-          size="sm"
-          onClick={handleRun}
-          disabled={!isEnabled || isRunning}
-          className="flex-1 flex items-center justify-center gap-1"
-        >
-          {isRunning ? (
-            <>
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Running…
-            </>
-          ) : (
-            <>
-              <Play className="h-3 w-3" />
-              Run Agent
-            </>
-          )}
-        </Button>
-        {!isEnabled && (
-          <Badge variant="outline" className="text-xs shrink-0">
-            <Settings className="h-3 w-3 mr-1" /> Disabled
-          </Badge>
-        )}
-      </div>
+      {!isEnabled && (
+        <Badge variant="outline" className="text-xs shrink-0">
+          <Settings className="h-3 w-3 mr-1" /> Disabled
+        </Badge>
+      )}
 
       {health?.last_error && (
         <details className="group mt-3">
@@ -428,7 +396,6 @@ export function AIAgentTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [runningAgents, setRunningAgents] = useState<Set<string>>(new Set());
   const [activeView, setActiveView] = useState<'cards' | 'table'>('cards');
 
   const fetchData = useCallback(async () => {
@@ -460,13 +427,6 @@ export function AIAgentTab() {
       setLoading(false);
     }
   }, []);
-
-  const runAgent = useCallback(async (agent: string) => {
-    setRunningAgents(prev => new Set(prev).add(agent));
-    try {
-      const res = await fetch(`/api/ai-hub/agents/${agent}/run`, {
-        method: 'POST',
-      });
       const result = await res.json();
       if (!result.success) {
         alert(`Failed to run ${agent}: ${result.error || 'Unknown error'}`);
@@ -617,8 +577,6 @@ export function AIAgentTab() {
                     health={agentHealth[agent] || null}
                     performanceByAgent={performance?.by_agent || {}}
                     configFlags={configFlags}
-                    onRun={runAgent}
-                    runningAgents={runningAgents}
                   />
                 ))}
               </div>
@@ -634,7 +592,6 @@ export function AIAgentTab() {
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">Avg Duration</th>
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">Runs / OK</th>
                       <th className="py-2 px-3 text-center font-medium text-muted-foreground">30d Avg R</th>
-                      <th className="py-2 px-3 text-center font-medium text-muted-foreground">Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -643,7 +600,6 @@ export function AIAgentTab() {
                       const displayName = AGENT_DISPLAY_NAMES[agent] || agent;
                       const status = health?.status || 'unknown';
                       const isEnabled = configFlags.find(f => f.key === `${agent}_enabled`)?.value ?? true;
-                      const isRunning = runningAgents.has(agent);
                       
                       const perfKeys = [
                         health?.agent_name,
@@ -697,27 +653,6 @@ export function AIAgentTab() {
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
-                          </td>
-                          <td className="py-3 px-3 text-center">
-                            <Button
-                              variant={isEnabled ? (isRunning ? 'secondary' : 'default') : 'outline'}
-                              size="sm"
-                              onClick={() => runAgent(agent)}
-                              disabled={!isEnabled || isRunning}
-                              className="w-full sm:w-auto"
-                            >
-                              {isRunning ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin mr-1" />
-                                  Running
-                                </>
-                              ) : (
-                                <>
-                                  <Play className="h-3 w-3 mr-1" />
-                                  Run
-                                </>
-                              )}
-                            </Button>
                           </td>
                         </tr>
                       );
