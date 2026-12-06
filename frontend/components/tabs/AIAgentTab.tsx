@@ -12,6 +12,7 @@ import {
 import { Panel, KPICard } from '@/components/core/Panel';
 import { DataGuard, SkeletonKPI, SkeletonCard } from '@/components/core/DataGuard';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { formatDate } from '@/lib/formatters';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
@@ -333,28 +334,25 @@ function PerformanceSummary({ performance }: { performance: PerformanceAttributi
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
       <KPICard 
-        label="Net R (30d)" 
+        title="Net R (30d)" 
         value={performance.net_r_30d.toFixed(4)} 
-        trend={performance.net_r_30d >= 0 ? 'up' : 'down'}
-        trendValue={Math.abs(performance.net_r_30d).toFixed(4)}
+        change={{ value: Math.abs(performance.net_r_30d).toFixed(4), type: performance.net_r_30d >= 0 ? 'increase' : 'decrease' }}
         icon={<TrendingUp className="h-4 w-4" />}
       />
       <KPICard 
-        label="Max DD (30d)" 
+        title="Max DD (30d)" 
         value={performance.max_dd_30d.toFixed(2)} 
-        trend="down"
-        trendValue={performance.max_dd_30d.toFixed(2)}
+        change={{ value: performance.max_dd_30d.toFixed(2), type: 'decrease' }}
         icon={<TrendingDown className="h-4 w-4" />}
       />
       <KPICard 
-        label="Win Rate (30d)" 
+        title="Win Rate (30d)" 
         value={`${(performance.win_rate_30d * 100).toFixed(1)}%`} 
-        trend={performance.win_rate_30d >= 0.5 ? 'up' : 'down'}
-        trendValue={`${(performance.win_rate_30d * 100).toFixed(1)}%`}
+        change={{ value: `${(performance.win_rate_30d * 100).toFixed(1)}%`, type: performance.win_rate_30d >= 0.5 ? 'increase' : 'decrease' }}
         icon={<BarChart2 className="h-4 w-4" />}
       />
       <KPICard 
-        label="Total Trades (30d)" 
+        title="Total Trades (30d)" 
         value={performance.total_trades_30d.toString()} 
         icon={<Activity className="h-4 w-4" />}
       />
@@ -364,7 +362,7 @@ function PerformanceSummary({ performance }: { performance: PerformanceAttributi
 
 function ConfigFlagsPanel({ flags }: { flags: AgentConfig[] }) {
   return (
-    <Panel title="Intelligence Config Flags" subtitle="Toggle agent enablement (requires admin)">
+    <Panel title="Intelligence Config Flags" description="Toggle agent enablement (requires admin)">
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {flags.map((flag) => (
           <div key={flag.key} className="flex items-center justify-between p-3 bg-muted/30 rounded-lg">
@@ -427,22 +425,6 @@ export function AIAgentTab() {
       setLoading(false);
     }
   }, []);
-      const result = await res.json();
-      if (!result.success) {
-        alert(`Failed to run ${agent}: ${result.error || 'Unknown error'}`);
-      }
-      // Refresh data after run
-      setTimeout(fetchData, 2000);
-    } catch (err) {
-      alert(`Failed to run ${agent}: ${err instanceof Error ? err.message : 'Unknown error'}`);
-    } finally {
-      setRunningAgents(prev => {
-        const next = new Set(prev);
-        next.delete(agent);
-        return next;
-      });
-    }
-  }, [fetchData]);
 
   useEffect(() => {
     fetchData();
@@ -473,7 +455,7 @@ export function AIAgentTab() {
 
   if (error) {
     return (
-      <Panel title="AI Agents" subtitle="Performance tracking for all intelligence agents">
+      <Panel title="AI Agents" description="Performance tracking for all intelligence agents">
         <div className="text-center py-12">
           <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
           <p className="text-red-400">{error}</p>
@@ -546,7 +528,7 @@ export function AIAgentTab() {
 
       {/* Performance Summary */}
       {performance && (
-        <Panel title="30-Day Performance Attribution" subtitle="Aggregated across all agents and strategies">
+        <Panel title="30-Day Performance Attribution" description="Aggregated across all agents and strategies">
           <PerformanceSummary performance={performance} />
           
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-4">
@@ -567,7 +549,7 @@ export function AIAgentTab() {
       {/* Agent Views */}
       <div className="space-y-6">
         {Object.entries(AGENT_GROUPS).map(([groupName, agents]) => (
-          <Panel key={groupName} title={groupName} subtitle={`${agents.length} agents`}>
+          <Panel key={groupName} title={groupName} description={`${agents.length} agents`}>
             {activeView === 'cards' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {agents.map(agent => (
