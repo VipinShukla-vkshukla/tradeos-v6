@@ -14,8 +14,10 @@ import json
 import gzip
 import glob
 import re
+import uuid
+import traceback
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from contextlib import asynccontextmanager
@@ -50,6 +52,14 @@ for d in [LOG_ROOT, AGENT_LOGS_DIR, PIPELINE_LOGS_DIR, ERROR_LOGS_DIR,
 
 PORT = int(os.environ.get("LOG_SERVER_PORT", "8765"))
 HOST = os.environ.get("LOG_SERVER_HOST", "0.0.0.0")
+
+
+def _parse_date(value: Optional[str]):
+    """Parse YYYY-MM-DD, defaulting to the current IST trading date."""
+    if not value:
+        return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    return datetime.strptime(value, "%Y-%m-%d").date()
+
 
 # ─── Pydantic Models ──────────────────────────────────────────────────────────
 
@@ -175,6 +185,8 @@ DASHBOARD_HTML = """
         .source-badge { font-size: 0.65rem; padding: 0.125rem 0.5rem; border-radius: 3px; font-size: 0.65rem; text-transform: uppercase; }
         .source-local { background: #1e3a5f; color: #93c5fd; }
         .source-daemon { background: #374151; color: #d1d5db; }
+        .source-process { background: #78350f; color: #fde68a; }
+        .source-server { background: #3b0764; color: #e9d5ff; }
         @media (max-width: 640px) {
             .controls { flex-direction: column; }
             .control-group { min-width: 100%; }
@@ -186,7 +198,7 @@ DASHBOARD_HTML = """
 <body>
     <div class="header">
         <h1>🪵 TradeOS Logs</h1>
-        <div class="subtitle">Real-time log viewer for all agents &amp; daemon</div>
+        <div class="subtitle">Agents, daemon, pipeline, errors and process logs — stored on this VM</div>
     </div>
 
     <div class="controls">
@@ -198,6 +210,16 @@ DASHBOARD_HTML = """
             <label>Agent</label>
             <select id="agentSelect">
                 <option value="">All Agents</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>Source</label>
+            <select id="sourceSelect">
+                <option value="all">All Sources</option>
+                <option value="local">Agent JSONL</option>
+                <option value="daemon">Daemon</option>
+                <option value="process">Agent process (.out)</option>
+                <option value="server">Log server</option>
             </select>
         </div>
         <div class="control-group">
@@ -223,6 +245,11 @@ DASHBOARD_HTML = """
         <button class="btn" id="tailBtn" onclick="tailLogs()">Tail (Live)</button>
     </div>
 
+    <details class="log-entry" style="margin: 0.75rem;">
+        <summary style="cursor: pointer; color: #94a3b8;">Log files for selected date</summary>
+        <div id="filesContainer" style="margin-top: 0.5rem;">Loading file list…</div>
+    </details>
+
     <div class="stats-bar" id="statsBar" style="display: none;">
         <div class="stat-card"><div class="label">Total</div><div class="value" id="statTotal">0</div></div>
         <div class="stat-card error"><div class="label">Errors</div><div class="value" id="statErrors">0</div></div>
@@ -240,10 +267,29 @@ DASHBOARD_HTML = """
         // Initialize date to today
         document.getElementById('dateInput').valueAsDate = new Date();
 
+        async function loadFiles() {
+            const container = document.getElementById('filesContainer');
+            const date = document.getElementById('dateInput').value;
+            try {
+                const res = await fetch(`${API_BASE}/logs/files?date=${encodeURIComponent(date)}`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const files = await res.json();
+                container.innerHTML = files.length ? files.map(file => `
+                    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: space-between; padding: 0.35rem 0; border-bottom: 1px solid #334155;">
+                        <span>${escapeHtml(file.name)} <span class="source-badge source-${escapeHtml(file.kind)}">${escapeHtml(file.kind)}</span></span>
+                        <span><span class="trace-id">${file.bytes} bytes</span>
+                        <a href="${API_BASE}/logs/raw?path=${encodeURIComponent(file.path)}" target="_blank" rel="noopener" style="color: #93c5fd; margin-left: 0.75rem;">Open raw</a></span>
+                    </div>`).join('') : '<div class="empty">No log files found for this date.</div>';
+            } catch (e) {
+                container.innerHTML = `<div class="empty">Could not list files: ${escapeHtml(e.message)}</div>`;
+            }
+        }
+
         // Load agents on startup
         async function loadAgents() {
             try {
                 const res = await fetch(`${API_BASE}/logs/stats`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const stats = await res.json();
                 const select = document.getElementById('agentSelect');
                 Object.keys(stats.by_agent || {}).forEach(agent => {
@@ -259,6 +305,8 @@ DASHBOARD_HTML = """
             }
         }
         loadAgents();
+        loadFiles();
+        document.getElementById('dateInput').addEventListener('change', loadFiles);
 
         async function loadLogs() {
             const container = document.getElementById('logsContainer');
@@ -269,16 +317,20 @@ DASHBOARD_HTML = """
             const params = new URLSearchParams();
             const date = document.getElementById('dateInput').value;
             const agent = document.getElementById('agentSelect').value;
+            const source = document.getElementById('sourceSelect').value;
             const level = document.getElementById('levelSelect').value;
             const limit = document.getElementById('limitSelect').value;
 
             if (date) params.set('date', date);
             if (agent) params.set('agent', agent);
+            if (source) params.set('kind', source);
             if (level) params.set('level', level);
             params.set('limit', limit);
+            loadFiles();
 
             try {
                 const res = await fetch(`${API_BASE}/logs?${params}`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const logs = await res.json();
                 renderLogs(logs);
                 renderStats(logs);
@@ -293,12 +345,15 @@ DASHBOARD_HTML = """
             container.innerHTML = '<div class="loading">Loading recent logs...</div>';
 
             const agent = document.getElementById('agentSelect').value;
+            const source = document.getElementById('sourceSelect').value;
             const params = new URLSearchParams();
             if (agent) params.set('agent', agent);
+            if (source) params.set('kind', source);
             params.set('lines', '100');
 
             try {
                 const res = await fetch(`${API_BASE}/logs/tail?${params}`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const logs = await res.json();
                 renderLogs(logs);
             } catch (e) {
@@ -451,8 +506,14 @@ def parse_plain_text_line(line: str, filepath: Path, line_num: int) -> Optional[
     )
     if match:
         time_str, level, rest = match.groups()
-        today = datetime.now().strftime("%Y-%m-%d")
-        timestamp = f"{today} {time_str}"
+        file_match = re.search(r"(\d{4}-\d{2}-\d{2})", filepath.name)
+        if file_match:
+            file_date = file_match.group(1)
+        else:
+            file_date = datetime.fromtimestamp(filepath.stat().st_mtime).strftime("%Y-%m-%d")
+        timestamp = datetime.strptime(
+            f"{file_date} {time_str}", "%Y-%m-%d %H:%M:%S"
+        ).isoformat()
 
         # Extract agent_name from "logger:line - message"
         parts = rest.split(" - ", 1)
@@ -493,148 +554,170 @@ def parse_plain_text_line(line: str, filepath: Path, line_num: int) -> Optional[
 
     return None
 
+JSONL_DIRS = {
+    "agents": "agent",
+    "pipeline": "pipeline",
+    "errors": "error",
+    "decisions": "decision",
+    "model_inference": "model",
+    "pipeline_runs": "pipeline_run",
+}
+
+
+def _log_roots() -> List[Path]:
+    """Structured logs plus the daemon's legacy backend/logs directory."""
+    legacy_override = os.environ.get("TRADEOS_LEGACY_LOG_ROOT")
+    legacy = (
+        Path(legacy_override)
+        if legacy_override
+        else Path(__file__).resolve().parent / "logs"
+    )
+    roots = [LOG_ROOT, legacy]
+    unique: List[Path] = []
+    for root in roots:
+        root = root.resolve()
+        if root not in unique:
+            unique.append(root)
+    return unique
+
+
+def discover_log_files(date: Optional[str] = None) -> List[dict]:
+    """Return files for a date, including JSONL, daemon, process and server logs.
+
+    This is deliberately read-only. A file must live under a configured log root
+    to be exposed by the raw-file endpoint.
+    """
+    target = _parse_date(date)
+    found: List[dict] = []
+    seen: set[str] = set()
+
+    def add(path: Path, kind: str) -> None:
+        try:
+            if not path.is_file():
+                return
+            resolved = path.resolve()
+            key = str(resolved)
+            if key in seen:
+                return
+            seen.add(key)
+            found.append({
+                "path": key,
+                "name": path.name,
+                "kind": kind,
+                "bytes": resolved.stat().st_size,
+                "modified_at": datetime.fromtimestamp(
+                    resolved.stat().st_mtime
+                ).isoformat(),
+            })
+        except OSError:
+            return
+
+    for root in _log_roots():
+        for dirname, kind in JSONL_DIRS.items():
+            directory = root / dirname
+            for path in sorted(directory.glob(f"*{target}*.jsonl*")):
+                add(path, "local")
+        add(root / "logs" / f"tradeos_{target}.log", "daemon")
+        add(root / f"tradeos_{target}.log", "daemon")
+        # Undated stdout files are attributed to their modification date.
+        for path in sorted(root.glob("agent_*.out")):
+            if datetime.fromtimestamp(path.stat().st_mtime).date() == target:
+                add(path, "process")
+        for path in sorted(root.glob("*.out")):
+            if datetime.fromtimestamp(path.stat().st_mtime).date() == target:
+                add(path, "process")
+        server_log = root / "logs" / "log_server.log"
+        if not server_log.exists():
+            server_log = root / "log_server.log"
+        if server_log.is_file() and datetime.fromtimestamp(
+            server_log.stat().st_mtime
+        ).date() == target:
+            add(server_log, "server")
+
+    return sorted(found, key=lambda item: (item["kind"], item["name"]))
+
+
+def _matches(entry: dict, *, agent: Optional[str], level: Optional[str],
+             trace_id: Optional[str], symbol: Optional[str], kind: str) -> bool:
+    if kind != "all" and entry.get("source") != kind:
+        return False
+    if trace_id and entry.get("trace_id") != trace_id:
+        return False
+    if agent and agent != "all" and entry.get("agent_name") != agent:
+        return False
+    if level and level != "all" and str(entry.get("level", "")).upper() != level.upper():
+        return False
+    if symbol and entry.get("symbol") != symbol:
+        return False
+    return True
+
+
 def read_logs(
     date: Optional[str] = None,
-    log_type: str = "agent",
+    log_type: str = "all",
     agent: Optional[str] = None,
     level: Optional[str] = None,
     trace_id: Optional[str] = None,
     symbol: Optional[str] = None,
     limit: int = 1000,
     offset: int = 0,
+    kind: str = "all",
 ) -> List[dict]:
-    """Query logs with filters - reads both JSONL agent logs and plain text daemon logs."""
-    results = []
-    count = 0
+    """Read structured JSONL and plain-text logs without blocking a writer."""
+    limit = max(1, min(int(limit), 100000))
+    offset = max(0, int(offset))
+    results: List[dict] = []
     skipped = 0
 
-    # Determine date range
-    if start_date and end_date:
-        start = datetime.fromisoformat(start_date).date()
-        end = datetime.fromisoformat(end_date).date()
-    elif date:
-        start = end = datetime.fromisoformat(date).date()
-    else:
-        start = end = datetime.now().date()
-
-    date_range = []
-    current = start
-    while current <= end:
-        date_str = current.strftime("%Y-%m-%d")
-        date_range.append(date_str)
-        current += timedelta(days=1)
-
-    # Search JSONL log directories
-    log_dirs = {
-        "agent": LOG_ROOT / "agents",
-        "pipeline": LOG_ROOT / "pipeline",
-        "error": LOG_ROOT / "errors",
-        "decision": LOG_ROOT / "decisions",
-        "model": LOG_ROOT / "model_inference",
-        "pipeline_run": LOG_ROOT / "pipeline_runs",
-    }
-
-    for log_type, log_dir in log_dirs.items():
-        for date_str in date_range:
-            for ext in [".jsonl", ".jsonl.gz"]:
-                search_pattern = str(log_dir / "**" / f"*{date_str}*{ext}")
-                files = glob.glob(search_pattern, recursive=True)
-
-                for filepath in files:
-                    if not filepath.is_file():
+    for info in discover_log_files(date):
+        path = Path(info["path"])
+        file_kind = info["kind"]
+        opener = gzip.open if path.suffix == ".gz" else open
+        try:
+            with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
+                for line_num, line in enumerate(handle, 1):
+                    if not line.strip():
                         continue
-
-                    opener = gzip.open if filepath.suffix == ".gz" else open
-                    try:
-                        with opener(filepath, "rt", encoding="utf-8") as f:
-                            for line_num, line in enumerate(f, 1):
-                                if not line.strip():
-                                    continue
-
-                                try:
-                                    entry = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
-
-                                # Apply filters
-                                if trace_id and entry.get("trace_id") != trace_id:
-                                    continue
-                                if agent and entry.get("agent_name") != agent:
-                                    continue
-                                if level and entry.get("level") != level.upper():
-                                    continue
-                                if symbol := entry.get("symbol"):
-                                    pass  # Could filter by symbol
-
-                                entry["_source_file"] = str(filepath)
-                                entry["_line_number"] = line_num
-                                entry["source"] = "local"
-
-                                if skipped < offset:
-                                    skipped += 1
-                                    continue
-
-                                results.append(entry)
-                                count += 1
-                                if count >= limit:
-                                    break
-
-                    if count >= limit:
-                        break
-
-                if count >= limit:
-                    break
-
-                if count >= limit:
-                    break
-
-            except Exception:
-                pass
-
-        if count >= limit:
-            break
-
-    # Read daemon log files (plain text)
-    if count < limit:
-        for date_str in date_range:
-            log_file = DAEMON_LOGS_DIR / f"tradeos_{date_str}.log"
-            if not log_file.is_file():
-                continue
-
-            try:
-                with open(log_file, "r", encoding="utf-8") as f:
-                    for line_num, line in enumerate(f, 1):
-                        if not line.strip():
+                    if file_kind == "local":
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
                             continue
-
-                        entry = parse_plain_text_line(line, log_file, line_num)
+                        if not isinstance(entry, dict):
+                            continue
+                        entry["source"] = "local"
+                    else:
+                        entry = parse_plain_text_line(line, path, line_num)
                         if entry is None:
-                            continue
-
-                        # Apply filters
-                        if trace_id and entry.get("trace_id") != trace_id:
-                            continue
-                        if agent and entry.get("agent_name") != agent:
-                            continue
-                        if level and entry.get("level") != level.upper():
-                            continue
-                        if symbol := entry.get("symbol"):
-                            pass
-
-                        if skipped < offset:
-                            skipped += 1
-                            continue
-
-                        results.append(entry)
-                        count += 1
-                        if count >= limit:
-                            break
-
-            except Exception:
-                pass
-
-            if count >= limit:
-                break
+                            if file_kind not in {"process", "server"}:
+                                continue
+                            entry = {
+                                "trace_id": "",
+                                "timestamp": datetime.fromtimestamp(
+                                    path.stat().st_mtime
+                                ).isoformat(),
+                                "agent_name": file_kind,
+                                "event_type": f"{file_kind}_log",
+                                "level": "ERROR" if re.search(
+                                    r"traceback|exception|error|failed", line, re.I
+                                ) else "INFO",
+                                "message": line.rstrip(),
+                                "source": file_kind,
+                                "source_file": str(path),
+                                "line_number": line_num,
+                            }
+                        entry["source"] = file_kind
+                    if not _matches(entry, agent=agent, level=level,
+                                    trace_id=trace_id, symbol=symbol, kind=kind):
+                        continue
+                    if skipped < offset:
+                        skipped += 1
+                        continue
+                    results.append(entry)
+                    if len(results) >= limit:
+                        return results
+        except OSError as exc:
+            logger.warning(f"Could not read log file {path}: {exc}")
 
     return results
 
@@ -714,6 +797,7 @@ async def list_logs(
     trace_id: Optional[str] = None,
     limit: int = Query(1000, le=10000),
     offset: int = 0,
+    kind: str = Query("all", pattern="^(all|local|daemon|process|server)$"),
     format: str = Query("json", pattern="^(json|jsonl|txt|gz)$"),
 ):
     """Query and retrieve log entries."""
@@ -723,10 +807,9 @@ async def list_logs(
         level=level,
         trace_id=trace_id,
         limit=limit,
-        offset=0,
+        offset=offset,
+        kind=kind,
     )
-
-    logs = logs[offset:offset + limit]
 
     if format == "jsonl":
         content = "\n".join(json.dumps(entry, ensure_ascii=False) for entry in logs)
@@ -738,25 +821,35 @@ async def list_logs(
         )
         return PlainTextResponse(content, media_type="text/plain")
     elif format == "gz":
-        import gzip
-        import io
-        buf = io.BytesIO()
-        with gzip.GzipFile(fileobj=io.BytesIO(), mode="wb") as gz:
-            for entry in logs:
-                gz.write((json.dumps(entry, ensure_ascii=False) + "\n").encode())
-        return PlainTextResponse(buf.getvalue(), media_type="application/gzip")
+        payload = "".join(
+            json.dumps(entry, ensure_ascii=False) + "\n" for entry in logs
+        ).encode("utf-8")
+        return PlainTextResponse(gzip.compress(payload), media_type="application/gzip")
     elif format == "json":
         return JSONResponse(logs)
 
     return JSONResponse(logs)
 
-@app.get("/logs/{trace_id}")
-async def get_trace(trace_id: str):
-    """Get all log entries for a specific trace."""
-    logs = read_logs(trace_id=trace_id, limit=10000)
-    if not logs:
-        raise HTTPException(404, f"Trace {trace_id} not found")
-    return JSONResponse(logs)
+@app.get("/logs/", response_class=HTMLResponse)
+async def logs_dashboard():
+    """Serve the same dashboard at the URL operators already use."""
+    return HTMLResponse(DASHBOARD_HTML)
+
+@app.get("/logs/files")
+async def list_log_files(
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
+):
+    """List every discoverable file so coverage is auditable."""
+    return JSONResponse(discover_log_files(date))
+
+@app.get("/logs/raw")
+async def raw_log_file(path: str = Query(..., description="Absolute path under a log root")):
+    """Serve an unmodified daemon/process/JSONL file from an allowed root."""
+    candidate = Path(path).resolve()
+    allowed = any(candidate.is_relative_to(root) for root in _log_roots())
+    if not allowed or not candidate.is_file():
+        raise HTTPException(404, "Log file not found")
+    return FileResponse(candidate, media_type="text/plain; charset=utf-8")
 
 @app.get("/logs/agent/{agent_name}")
 async def get_agent_logs(
@@ -792,12 +885,15 @@ async def search_logs(
 
 @app.get("/logs/tail")
 async def tail_logs(
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
     agent: Optional[str] = None,
     lines: int = Query(100, le=1000),
+    kind: str = Query("all", pattern="^(all|local|daemon|process|server)$"),
     follow: bool = False,
 ):
-    """Tail recent logs (not true follow, just recent entries)."""
-    logs = read_logs(agent=agent, limit=lines * 2)
+    """Return the newest parsed entries, newest last for terminal tailing."""
+    logs = read_logs(date=date, agent=agent, limit=10000, kind=kind)
+    logs.sort(key=lambda entry: str(entry.get("timestamp") or ""))
     return JSONResponse(logs[-lines:])
 
 @app.get("/logs/stats")
@@ -868,6 +964,19 @@ async def ingest_logs_batch(entries: List[LogEntry]):
     for entry in entries:
         write_log_entry("agent", entry.dict())
     return {"status": "ok", "count": len(entries)}
+
+# Keep this AFTER /logs/stats, /logs/tail, /logs/files and /logs/raw.
+# Otherwise /logs/{trace_id} captures those static paths as a trace ID.
+@app.get("/logs/{trace_id}")
+async def get_trace(
+    trace_id: str,
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
+):
+    """Get all log entries for a specific trace."""
+    logs = read_logs(date=date, trace_id=trace_id, limit=10000)
+    if not logs:
+        raise HTTPException(404, f"Trace {trace_id} not found")
+    return JSONResponse(logs)
 
 # ─── Log Writer Integration ──────────────────────────────────────────────────
 
@@ -969,7 +1078,7 @@ class LocalLogWriter:
         self._write_jsonl(filepath, entry)
 
     def _write_error(self, entry: dict) -> None:
-        filepath = Path("/var/log/tradeos/errors/errors_{}.jsonl".format(datetime.now().strftime("%Y-%m-%d")))
+        filepath = self.error_dir / f"errors_{datetime.now():%Y-%m-%d}.jsonl"
         self._write_jsonl(filepath, entry)
 
     def _write_decision(self, entry: dict) -> None:
