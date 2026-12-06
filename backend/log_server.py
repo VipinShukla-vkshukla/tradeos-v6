@@ -585,8 +585,11 @@ def read_logs(
                 if count >= limit:
                     break
 
-            if count >= limit:
-                break
+                if count >= limit:
+                    break
+
+            except Exception:
+                pass
 
         if count >= limit:
             break
