@@ -24,6 +24,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
+from loguru import logger
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
