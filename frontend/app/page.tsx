@@ -48,16 +48,17 @@ export default function Dashboard() {
 
     const check = async () => {
       try {
+        const { data: regimeData } = await queries.getMarketRegime();
+        if (!cancelled && regimeData?.[0]) {
+          setRegime((regimeData[0].computed_regime ?? regimeData[0].regime) as RegimeState);
+          return;
+        }
+        // Fallback to system_config mirror when market_regime table is empty.
         const { data } = await queries.getSystemConfig(['swing_market_regime']);
         const row = data?.find((r) => r.key === 'swing_market_regime');
         if (!cancelled && row?.value) {
           setRegime(row.value as RegimeState);
-          return;
         }
-        // Fallback to EOD market_regime table when live mirror is absent.
-        const { data: regimeData } = await queries.getMarketRegime();
-        if (cancelled || !regimeData?.[0]) return;
-        setRegime((regimeData[0].computed_regime ?? regimeData[0].regime) as RegimeState);
       } catch {
         // swallow — next poll will retry
       }
