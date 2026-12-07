@@ -760,6 +760,17 @@ class IntradayEngine:
             # copy — see load_live_exit_context()'s own docstring for why
             # that gap existed and how it was found.
             self._policy.update(load_live_exit_context(self.sb, self._policy))
+            # Fallback: if market_regime table is empty, read from system_config
+            # (written by slow timer in intraday/run.py). This survives restarts.
+            if not self._policy.get("_current_regime") or self._policy["_current_regime"] == "NEUTRAL":
+                try:
+                    rows = (self.sb.table("system_config").select("value")
+                              .eq("key", "swing_market_regime").execute().data or [])
+                    if rows and rows[0].get("value"):
+                        self._policy["_current_regime"] = rows[0]["value"]
+                        logger.info(f"  engine: recovered swing regime from system_config — {rows[0]['value']}")
+                except Exception as e:
+                    logger.debug(f"  system_config swing_market_regime read failed: {e}")
             if self._policy.get("stall_days_by_family"):
                 logger.info(f"  engine: swing stall clock calibrated per "
                            f"family — {self._policy['stall_days_by_family']}"

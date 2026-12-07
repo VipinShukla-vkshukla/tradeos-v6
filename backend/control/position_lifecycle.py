@@ -312,9 +312,17 @@ def load_live_exit_context(sb, base_policy: dict) -> dict:
 
     # CURRENT REGIME — Track E, Stage E3.
     try:
-        rows = (sb.table("market_regime").select("regime")
-                  .order("date", desc=True).limit(1).execute().data or [])
-        ctx["_current_regime"] = rows[0]["regime"] if rows else "NEUTRAL"
+        # compute_regime writes 'computed_regime' in shadow mode, 'regime' in full mode.
+        # Read both; prefer computed_regime (always present). Skip NULL rows (today's row before evening run).
+        rows = (sb.table("market_regime").select("computed_regime,regime")
+                  .order("date", desc=True).limit(10).execute().data or [])
+        for r in rows:
+            regime_val = r.get("computed_regime") or r.get("regime")
+            if regime_val:
+                ctx["_current_regime"] = regime_val
+                break
+        else:
+            ctx["_current_regime"] = "NEUTRAL"
     except Exception as e:
         logger.warning(f"  current regime unavailable, staying on the "
                        f"neutral default — {e}")
