@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -507,6 +509,11 @@ class IntradayEngine:
         # against read-after-write lag on the broker log — see
         # _maybe_enter_swing().
         self._entries_taken = 0
+        # Continuous agents manager (swing intelligence agents) — runs during
+        # market hours (09:15-15:30 IST, Mon-Fri, excl. NSE holidays).
+        # Started/stopped by slow timer based on market hours.
+        self._agent_manager: AgentManager | None = None
+        self._agents_running: bool = False
         # Session-level counters for new capabilities (P0 logging)
         self._session_scale_outs = 0
         self._session_scale_ins = 0
@@ -7129,3 +7136,206 @@ class IntradayEngine:
             "phase": autonomy_phase(),
             "drift_actions": drift_actions,
         }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════
+# CONTINUOUS AGENTS MANAGER
+# ═══════════════════════════════════════════════════════════════════════════════════
+# Runs swing intelligence agents continuously during market hours (09:15-15:30 IST,
+# Mon-Fri, excl. NSE holidays). Each agent runs at its own SCHEDULE_SECONDS interval.
+# Started/stopped by IntradayEngine slow timer based on market hours.
+# ═══════════════════════════════════════════════════════════════════════════════════
+
+class AgentManager:
+    """
+    Manages lifecycle of continuous swing intelligence agents.
+    
+    Agents are run in background threads, each at its own schedule.
+    Only runs during market hours (checked via _is_trading_time()).
+    """
+    
+    # (module_name, class_name)
+    AGENT_SPECS = [
+        ("engine_exit_agent", "EngineExitAgent"),
+        ("engine_entry_agent", "EngineEntryAgent"),
+        ("engine_param_adapter", "EngineParamAdapter"),
+        ("engine_regime_embedding", "EngineRegimeEmbeddingAgent"),
+        ("engine_risk_budget", "EngineRiskBudgetAgent"),
+        ("engine_drift_sentinel", "EngineDriftSentinel"),
+        ("engine_data_quality", "EngineDataQualityAgent"),
+        ("engine_portfolio_constraints", "EnginePortfolioConstraintsAgent"),
+        ("engine_global_macro_agent", "EngineGlobalMacroAgent"),
+        ("engine_discovery_agent", "EngineDiscoveryAgent"),
+        ("engine_news_sentiment_agent", "EngineNewsSentimentAgent"),
+        ("engine_fixed_cost_amortization", "EngineFixedCostAmortizationAgent"),
+        ("engine_execution_shortfall", "EngineExecutionShortfallAgent"),
+        ("engine_expiry_calendar", "EngineExpiryCalendarAgent"),
+        ("engine_kelly_sizing", "EngineKellySizingAgent"),
+        ("engine_capital_recycling", "EngineCapitalRecyclingAgent"),
+    ]
+    
+    def __init__(self, sb, logger_instance=logger):
+        self.sb = sb
+        self.log = logger_instance
+        self._threads: dict[str, threading.Thread] = {}
+        self._agents: dict[str, object] = {}
+        self._stop_events: dict[str, threading.Event] = {}
+        self._running = False
+        self._lock = threading.Lock()
+    
+    def _is_trading_time(self) -> bool:
+        """Check if we're within NSE trading hours on a valid trading day."""
+        try:
+            from config import today_ist, IST
+            now = datetime.now(IST)
+            
+            # Weekend check
+            if now.weekday() >= 5:  # Saturday=5, Sunday=6
+                return False
+            
+            # Holiday check via nse_holidays table
+            today_str = today_ist().isoformat()
+            holiday = self.sb.table("nse_holidays").select("date").eq("date", today_str).execute().data
+            if holiday:
+                return False
+            
+            # Trading hours: 09:15 - 15:30 IST
+            market_open = datetime.now(IST).replace(hour=9, minute=15, second=0, microsecond=0)
+            market_close = datetime.now(IST).replace(hour=15, minute=30, second=0, microsecond=0)
+            current_time = now
+            
+            if current_time < market_open or current_time > market_close:
+                return False
+            
+            return True
+        except Exception:
+            # Fail open - if we can't determine, allow run (safer for debugging)
+            return True
+    
+    def _agent_runner(self, agent_module: str, agent_class_name: str, stop_event: threading.Event):
+        """Background thread that runs agent at its schedule."""
+        try:
+            # Import agent class dynamically
+            module = __import__(f"swing.brain.{agent_module}", fromlist=[agent_class_name])
+            agent_class = getattr(module, agent_class_name)
+            agent = agent_class(sb=self.sb)
+            
+            self.log.info(f"  Agent {agent_module} started (schedule: {agent.SCHEDULE_SECONDS}s)")
+            
+            # Initial run if trading time
+            if self._is_trading_time():
+                try:
+                    agent.run_once()
+                except Exception as e:
+                    self.log.error(f"  Agent {agent_module} initial run failed: {e}")
+            
+            # Continuous loop
+            while not stop_event.is_set():
+                if stop_event.wait(timeout=agent.SCHEDULE_SECONDS):
+                    break  # Stop event set
+                
+                if self._is_trading_time():
+                    try:
+                        agent.run_once()
+                    except Exception as e:
+                        self.log.error(f"  Agent {agent_module} run failed: {e}")
+                else:
+                    self.log.debug(f"  Agent {agent_module}: outside trading hours, skipping")
+                    
+        except Exception as e:
+            self.log.error(f"  Agent {agent_module} runner error: {e}")
+        finally:
+            self.log.info(f"  Agent {agent_module} stopped")
+    
+    def start_all(self):
+        """Start all enabled agents."""
+        with self._lock:
+            if self._running:
+                self.log.warning("  AgentManager: already running")
+                return
+            
+            self._running = True
+            self._threads = {}
+            self._agents = {}
+            self._stop_events = {}
+            
+            for agent_module, agent_class_name in self.AGENT_SPECS:
+                # Check if agent is enabled via config
+                try:
+                    if not cfg_bool(f"{agent_module}_enabled", True):
+                        self.log.debug(f"  Agent {agent_module} disabled via config")
+                        continue
+                except Exception:
+                    pass  # Default to enabled
+                
+                stop_event = threading.Event()
+                self._stop_events[agent_module] = stop_event
+                
+                thread = threading.Thread(
+                    target=self._agent_runner,
+                    args=(agent_module, agent_class_name, stop_event),
+                    daemon=True,
+                    name=f"agent-{agent_module}"
+                )
+                self._threads[agent_module] = thread
+                thread.start()
+            
+            self.log.info(f"  AgentManager: started {len(self._threads)} agents")
+    
+    def stop_all(self):
+        """Stop all agents."""
+        with self._lock:
+            if not self._running:
+                return
+            
+            self._running = False
+            
+            for agent_module, stop_event in self._stop_events.items():
+                stop_event.set()
+            
+            for agent_module, thread in self._threads.items():
+                thread.join(timeout=10)
+                if thread.is_alive():
+                    self.log.warning(f"  Agent {agent_module} did not stop gracefully")
+            
+            self._threads.clear()
+            self._stop_events.clear()
+            self._agents.clear()
+            self.log.info("  AgentManager: all agents stopped")
+    
+    def is_running(self) -> bool:
+        return self._running
+    
+    def get_status(self) -> dict:
+        """Get status of all managed agents."""
+        return {
+            "running": self._running,
+            "active_count": len([t for t in self._threads.values() if t.is_alive()]),
+            "total_configured": len(self._threads),
+            "agents": list(self._threads.keys()),
+        }
+
+
+def _maybe_start_agents(self) -> None:
+    """Start agents if market is open and not already running."""
+    if self._agent_manager is None:
+        self._agent_manager = AgentManager(self.sb)
+    
+    if not self._agents_running and self._agent_manager._is_trading_time():
+        logger.info("  Market hours detected — starting continuous agents")
+        self._agent_manager.start_all()
+        self._agents_running = True
+
+
+def _maybe_stop_agents(self) -> None:
+    """Stop agents if market is closed and currently running."""
+    if self._agents_running and self._agent_manager is not None:
+        if not self._agent_manager._is_trading_time():
+            logger.info("  Market hours ended — stopping continuous agents")
+            self._agent_manager.stop_all()
+            self._agents_running = False
+
+
+# Monkey-patch the methods onto IntradayEngine
+IntradayEngine._maybe_start_agents = _maybe_start_agents
+IntradayEngine._maybe_stop_agents = _maybe_stop_agents

@@ -807,6 +807,39 @@ def main(once: bool = False, dry: bool = False) -> None:
                     engine._allocator.refresh_priors()
                     engine._allocator.refresh_priority_criteria()
                     engine._allocator.refresh_hurdle_populations()
+
+                # ── Agent health summary (continuous agents) ──────────────────
+                try:
+                    rows = sb.table("agent_heartbeats").select(
+                        "agent_name,status,last_run,consecutive_failures"
+                    ).execute().data or []
+                    unhealthy = [r for r in rows if r["status"] in ("degraded", "unhealthy")]
+                    stale = []
+                    for r in rows:
+                        if r["last_run"]:
+                            lr = datetime.fromisoformat(r["last_run"].replace("Z", "+00:00"))
+                            if (datetime.now(IST) - lr).total_seconds() > 3600:
+                                stale.append(r)
+                    if unhealthy:
+                        logger.warning(
+                            f"  AGENT HEALTH: {len(unhealthy)} unhealthy — "
+                            f"{', '.join(r['agent_name'] for r in unhealthy)}")
+                    elif stale:
+                        logger.warning(
+                            f"  AGENT HEALTH: {len(stale)} stale (>1h) — "
+                            f"{', '.join(r['agent_name'] for r in stale)}")
+                    else:
+                        logger.info(f"  AGENT HEALTH: {len(rows)} agents healthy")
+                except Exception as e:
+                    logger.debug(f"  agent health check skipped: {e}")
+
+                # ── Start/stop continuous agents based on market hours ─────────
+                try:
+                    engine._maybe_start_agents()
+                    engine._maybe_stop_agents()
+                except Exception as e:
+                    logger.debug(f"  agent manager skipped: {e}")
+
                 last_state = now
 
             # Stage D2, 23-Aug-2026 (docs/TRADEOS_ROADMAP.md, Track D). Its
