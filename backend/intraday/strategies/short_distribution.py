@@ -124,6 +124,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from config import cfg_float, cfg_int
+from swing.signals.engine_params import get_param
 from intraday.session import PRIME, DRIFT, AFTERNOON
 from intraday.strategies.base import Setup, SymbolContext, risk_from_structure
 
