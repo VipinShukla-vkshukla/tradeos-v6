@@ -117,27 +117,24 @@ def prior_adjustment(strategy: str, priors: dict[str, dict]) -> tuple[float, str
 
 # ── LLM judgement ───────────────────────────────────────────────────────────
 
-_PROMPT = """You are an experienced Indian intraday equity trader reviewing setups a
-mechanical system has already validated. The levels, stops and targets are FIXED and
-correct — do not restate or recompute them.
+_PROMPT = """You are an experienced Indian intraday equity trader reviewing setups a mechanical system has validated. Levels, stops, targets are FIXED — do not restate.
 
-Your job is only to rank and to veto, using the context the price-based engines cannot see:
-- concentration (several setups that are really one sector bet)
-- market state (index direction and whether these fight it)
-- event risk already flagged
-- whether a setup is redundant with an open position
+Rank and veto using context engines cannot see:
+- Sector concentration (multiple setups = one sector bet)
+- Market state (index direction vs setups)
+- Event risk already flagged
+- Redundancy with open positions
 
-Capital is limited: at most {max_new} new positions today, and {open_count} are already open.
+Capital: max {max_new} new today, {open_count} open.
 
 MARKET: {market}
-OPEN POSITIONS: {open_syms}
+OPEN: {open_syms}
 
 SETUPS:
 {setups}
 
-Reply ONLY with JSON, no prose:
-{{"ranked": [{{"symbol": "X", "strategy": "ORB", "verdict": "PREFER|NEUTRAL|AVOID",
-"reason": "<15 words max>"}}], "note": "<one sentence on today's overall picture>"}}"""
+Reply ONLY with JSON:
+{{"ranked": [{{"symbol": "X", "strategy": "ORB", "verdict": "PREFER|NEUTRAL|AVOID", "reason": "<12 words>"}}], "note": "<one sentence>"}}"""
 
 
 def _call_ai(payload: str) -> dict | None:
@@ -158,15 +155,34 @@ def _call_ai(payload: str) -> dict | None:
         return None
 
 
-def review(setups: list, market_state: str, open_symbols: list[str],
-           sb=None) -> dict[str, Advice]:
-    """
-    Rank today's setups. Called on the SLOW timer, never per cycle.
+# ── Async AI Review (runs in background thread, caches result) ──────────────
+import threading
+import time
 
-    Returns {symbol: Advice}. An empty dict is a perfectly good result and means
-    the fast loop proceeds on mechanics alone — which is the correct degradation,
-    since the engines were never dependent on this.
-    """
+_ai_cache: dict[str, tuple[dict[str, Advice], float]] = {}  # key -> (advice, timestamp)
+_ai_lock = threading.Lock()
+_ai_thread: threading.Thread | None = None
+_ai_stop = threading.Event()
+
+def _ai_cache_key(setups: list, market_state: str, open_symbols: list[str]) -> str:
+    """Generate cache key from setup signatures."""
+    sigs = sorted(f"{s.symbol}:{s.strategy}:{s.confidence:.2f}" for s in setups)
+    return f"{market_state}:{','.join(open_symbols)}:{','.join(sigs)}"
+
+def _run_ai_review_async(setups: list, market_state: str, open_symbols: list[str], sb):
+    """Background thread: run AI review and cache result."""
+    try:
+        advice = _review_sync(setups, market_state, open_symbols, sb)
+        key = _ai_cache_key(setups, market_state, open_symbols)
+        with _ai_lock:
+            _ai_cache[key] = (advice, time.time())
+        logger.info(f"  intraday AI: async review completed, cached {len(advice)} advice")
+    except Exception as e:
+        logger.warning(f"  intraday AI async review failed: {e}")
+
+def _review_sync(setups: list, market_state: str, open_symbols: list[str],
+           sb=None) -> dict[str, Advice]:
+    """Synchronous review (extracted from original review function)."""
     if not setups or not cfg_bool("intraday_ai_enabled", True):
         return {}
 
@@ -181,27 +197,6 @@ def review(setups: list, market_state: str, open_symbols: list[str],
             out[s.symbol] = Advice(s.symbol, s.strategy, "NEUTRAL", delta, why, "prior")
 
     # ── SEND EACH IDEA ONCE — 12-Aug-2026 ───────────────────────────────────
-    #
-    # `_pending_review` accumulates every Setup DETECTED since the last slow
-    # tick. The fast loop runs every 15s, so one 5-minute window re-detects the
-    # same (symbol, strategy) up to twenty times and every copy became its own
-    # prompt line. Measured in production on 12-Aug: single calls of 764, 712,
-    # 702 and 696 setups — against 1,527 DISTINCT detections recorded across
-    # the entire session. The model was being asked to re-read the same idea
-    # twenty times in one prompt and reliably vetoed 2-5 of them.
-    #
-    # Dedup keeps the highest-confidence instance of each idea, which is also
-    # the most recent meaningful one: confidence moves with volume and RS, so
-    # the best copy is the strongest the setup ever looked.
-    #
-    # The cap then bounds the tail. The model's job here is to veto crowding
-    # and correlation among the candidates that could actually be funded, and
-    # `intraday_max_new_positions` is 2 — ranking the 40 best against each
-    # other answers that; ranking 700 does not answer it any better, it just
-    # costs more and buries the signal.
-    #
-    # The PRIORS loop above deliberately stays over the full list: it is local
-    # arithmetic, costs nothing, and works when the LLM is unavailable.
     best_by_idea: dict[tuple, object] = {}
     for s in setups:
         k = (s.symbol, s.strategy)
@@ -209,7 +204,7 @@ def review(setups: list, market_state: str, open_symbols: list[str],
         if prev is None or s.confidence > prev.confidence:
             best_by_idea[k] = s
     ranked = sorted(best_by_idea.values(), key=lambda x: -x.confidence)
-    cap = cfg_int("intraday_ai_max_setups", 40)
+    cap = cfg_int("intraday_ai_max_setups", 15)
     sent = ranked[:cap] if cap > 0 else ranked
     if len(sent) < len(setups):
         logger.info(f"  intraday AI: {len(setups)} detections -> {len(best_by_idea)} "
@@ -219,9 +214,8 @@ def review(setups: list, market_state: str, open_symbols: list[str],
     lines = []
     for s in sent:
         lines.append(
-            f"- {s.symbol} [{s.strategy}] entry {s.entry:.2f} stop {s.stop:.2f} "
-            f"target {s.target:.2f} R:R {s.rr:.1f} conf {s.confidence} "
-            f"| {s.rationale[:90]}"
+            f"- {s.symbol} [{s.strategy}] e={s.entry:.2f} s={s.stop:.2f} t={s.target:.2f} "
+            f"rr={s.rr:.1f} c={s.confidence:.2f} | {s.rationale[:40]}"
         )
 
     body = _PROMPT.format(
@@ -274,6 +268,55 @@ def review(setups: list, market_state: str, open_symbols: list[str],
     except Exception as e:
         logger.debug(f"  intraday AI context write skipped: {e}")
 
+    return out
+
+
+def review(setups: list, market_state: str, open_symbols: list[str],
+           sb=None) -> dict[str, Advice]:
+    """
+    Async AI review with caching. Returns cached result if available,
+    otherwise returns priors immediately and triggers async refresh.
+    
+    Called on SLOW timer (~300s). Never blocks the fast loop.
+    """
+    if not setups or not cfg_bool("intraday_ai_enabled", True):
+        return {}
+
+    sb = sb or get_supabase()
+    key = _ai_cache_key(setups, market_state, open_symbols)
+    
+    # Check cache first (max age 300s = slow timer interval)
+    with _ai_lock:
+        cached = _ai_cache.get(key)
+        if cached and (time.time() - cached[1]) < 300:
+            logger.debug(f"  intraday AI: cache hit ({len(cached[0])} advice)")
+            return cached[0]
+    
+    # No valid cache — compute priors immediately (fast, local)
+    priors = engine_priors(sb)
+    out: dict[str, Advice] = {}
+    for s in setups:
+        delta, why = prior_adjustment(s.strategy, priors)
+        if delta:
+            out[s.symbol] = Advice(s.symbol, s.strategy, "NEUTRAL", delta, why, "prior")
+    
+    # Trigger async refresh if not already running
+    global _ai_thread, _ai_stop
+    if _ai_thread is None or not _ai_thread.is_alive():
+        _ai_stop.clear()
+        _ai_thread = threading.Thread(
+            target=_run_ai_review_async,
+            args=(setups, market_state, open_symbols, sb),
+            daemon=True,
+            name="intraday-ai-review"
+        )
+        _ai_thread.start()
+        logger.debug("  intraday AI: async review started")
+    else:
+        logger.debug("  intraday AI: async review already running, skipped")
+    
+    # Return priors immediately — async will update cache for next call
+    logger.info(f"  intraday AI: returning {len(out)} priors, async refresh triggered")
     return out
 
 
