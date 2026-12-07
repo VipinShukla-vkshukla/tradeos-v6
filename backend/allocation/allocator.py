@@ -821,6 +821,37 @@ class Allocator:
                     else:
                         sc["ml_usable"] = False
                 
+                # ── NEWS SENTIMENT CONVICTION MULTIPLIER ───────────────────────
+                # Apply news sentiment as edge multiplier before policy
+                if sc.get("edge") is not None:
+                    news = intelligence.get("meta", {}).get("news_sentiment", {})
+                    if news and cfg_bool("news_sentiment_conviction_enabled", True):
+                        sector = p.get("sector")
+                        symbol = p.get("symbol")
+                        sector_score = news.get("sector", {}).get(sector, {}).get("score", 0) if sector else 0
+                        symbol_score = news.get("symbol", {}).get(symbol, {}).get("score", 0) if symbol else 0
+                        # Combine sector + symbol, cap at ±1.0
+                        combined_score = max(sector_score, symbol_score)
+                        combined_score = max(-1.0, min(1.0, combined_score))
+                        # Map [-1,1] to [0.8, 1.2] multiplier
+                        sentiment_mult = 1.0 + 0.2 * combined_score
+                        sc["edge"] = sc["edge"] * sentiment_mult
+                        sc["news_sentiment_mult"] = round(sentiment_mult, 3)
+                        logger.debug(f"  allocator: news sentiment for {symbol} ({sector}): mult={sentiment_mult:.3f}")
+
+                # ── ENTRY AGENT p_trigger THRESHOLD ────────────────────────────
+                # Apply bandit-recommended p_trigger as minimum conviction floor
+                if sc.get("edge") is not None:
+                    bandit = intelligence.get("engines", {}).get(p.source, {}).get("entry_bandit", {})
+                    if bandit and cfg_bool("entry_bandit_p_trigger_enabled", True):
+                        p_trigger = bandit.get("p_trigger_threshold")
+                        if p_trigger and p.get("conviction", 0) < p_trigger:
+                            # Below bandit threshold — decline
+                            sc["edge"] = None
+                            sc["entry_bandit_rejected"] = True
+                            sc["p_trigger_required"] = p_trigger
+                            logger.debug(f"  allocator: entry bandit rejected {p.symbol} (conviction {p.get('conviction',0):.2f} < {p_trigger:.2f})")
+
                 scored.append({"proposal": p, "symbol": p.symbol, **sc,
                                "hold_days_n": p_n})
 

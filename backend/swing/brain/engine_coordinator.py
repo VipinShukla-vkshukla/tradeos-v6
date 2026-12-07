@@ -487,13 +487,9 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
     # Load current intelligence
     intelligence = load_intelligence()
 
-    # ── PHASE 1: Run continuous agents ────────────────────────────────────────
-    logger.info("Phase 1: Running continuous agents...")
-    agent_results = run_continuous_agents(intelligence)
-    integrate_agent_results(intelligence, agent_results)
-
-    # Reload intelligence after agent updates
-    intelligence = load_intelligence()
+    # NOTE: Continuous agents now run in intraday daemon during market hours.
+    # Coordinator only runs evening-specific agents (data quality, drift sentinel).
+    logger.info("Phase 1: Continuous agents managed by intraday daemon (skipped in coordinator)")
 
     # ── PHASE 2: Run data quality checks (pre-optimization gate) ─────────────
     logger.info("Phase 2: Running data quality checks...")

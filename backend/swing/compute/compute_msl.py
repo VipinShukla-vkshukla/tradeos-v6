@@ -1632,6 +1632,68 @@ def compute_entry_zones(s: dict, strategy: str, regime_ctx: dict,
                  else 1.06 if regime_ctx.get("is_recovering")  # slightly wider zone required
                  else 0.95 if regime_ctx["is_bull"]
                  else 1.0)
+
+    # ── ENTRY AGENT ZONE OFFSET ──────────────────────────────────────────────
+    # Apply bandit-recommended zone offset from ENGINE_INTELLIGENCE_v2
+    zone_offset_pct = 0.0
+    try:
+        from config import get_supabase
+        sb = get_supabase()
+        intel_row = sb.table("system_config").select("value").eq("key", "engine_intelligence_v2").execute().data
+        if intel_row and intel_row[0].get("value"):
+            intel = intel_row[0]["value"]
+            if isinstance(intel, str):
+                import json
+                intel = json.loads(intel)
+            engine = (strategy or "").upper()
+            bandit = intel.get("engines", {}).get(engine, {}).get("entry_bandit", {})
+            if bandit and cfg_bool("entry_bandit_zone_offset_enabled", True):
+                zone_offset_pct = bandit.get("zone_offset_pct", 0.0) or 0.0
+    except Exception:
+        pass  # Fail open — no offset if intelligence unavailable
+
+    strat = (strategy or "").upper()
+
+    if "CTL" in strat or "TPO" in strat:
+         # If stock has trended well above SMA50, use EMA20 (faster-tracking) as anchor
+        use_ema_anchor = (close > 0 and sma_50 > 0 and ema_20 > 0
+                          and close > sma_50 * 1.08 and ema_20 > sma_50)
+        anchor = ema_20 if use_ema_anchor else (
+            max(sma_50, vwap_20d) if sma_50 > 0 and vwap_20d > 0 else (sma_50 or vwap_20d or close)
+        )
+        if anchor > 0:
+            ez_low  = round(anchor * (1 - 0.012 * regime_factor), 2)
+            ez_high = round(anchor * (1 + 0.020 / regime_factor), 2)
+        else:
+            ez_low  = round(close - atr_14 * 1.5, 2)
+            ez_high = round(close - atr_14 * 0.4, 2)
+
+    elif "SBS" in strat:
+        if high_30d > 0:
+            ez_low  = round(high_30d * (1 - 0.025 * regime_factor), 2)
+            ez_high = round(high_30d * (1 + 0.013 / regime_factor), 2)
+        elif ema_20 > 0:
+            ez_low  = round(ema_20 * 0.990, 2)
+            ez_high = round(ema_20 + atr_14 * 0.6, 2)
+        else:
+            ez_low  = round(close - atr_14, 2)
+            ez_high = round(close + atr_14 * 0.4, 2)
+
+    else:
+        anchor  = vwap_20d if vwap_20d > 0 else (ema_20 if ema_20 > 0 else (sma_20 if sma_20 > 0 else close))
+        ez_low  = round(anchor * (1 - 0.010 * regime_factor), 2)
+        ez_high = round(anchor + atr_14 * (0.7 / regime_factor), 2)
+
+    # Apply zone offset from entry bandit
+    if zone_offset_pct != 0.0 and ez_low and ez_high:
+        width = ez_high - ez_low
+        midpoint = (ez_high + ez_low) / 2
+        new_width = width * (1.0 + zone_offset_pct)
+        ez_low  = round(midpoint - new_width / 2, 2)
+        ez_high = round(midpoint + new_width / 2, 2)
+        logger.debug(f"  compute_entry_zones: {strategy} zone_offset={zone_offset_pct:.1%} -> [{ez_low}, {ez_high}]")
+
+    # Safety: price has fallen far below zone → shift zone toward current price
     strat = (strategy or "").upper()
 
     if "CTL" in strat or "TPO" in strat:
