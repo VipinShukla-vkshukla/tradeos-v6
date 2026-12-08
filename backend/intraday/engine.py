@@ -7275,13 +7275,31 @@ class AgentManager:
             module = __import__(f"swing.brain.{agent_module}", fromlist=[agent_class_name])
             agent_class = getattr(module, agent_class_name)
             agent = agent_class(sb=self.sb)
+
+            def _run_checked():
+                """Run once, and say so when a claimed result changed nothing.
+
+                An agent that returns details but leaves the intelligence
+                document untouched is either writing somewhere else (legitimate)
+                or not writing at all (the failure this exists to expose). It
+                warns rather than raises: a false negative must never stop a
+                working agent.
+                """
+                r = agent.run_once() or {}
+                if (r.get("status") == "success" and r.get("details")
+                        and r.get("intelligence_changed") is False):
+                    self.log.warning(
+                        f"  Agent {agent_module}: reported details but the "
+                        f"intelligence document did not change -- verify its "
+                        f"output actually landed somewhere")
+                return r
             
             self.log.info(f"  Agent {agent_module} started (schedule: {agent.SCHEDULE_SECONDS}s)")
             
             # Initial run if trading time
             if self._is_trading_time():
                 try:
-                    agent.run_once()
+                    _run_checked()
                 except Exception as e:
                     self.log.error(f"  Agent {agent_module} initial run failed: {e}")
             
@@ -7292,7 +7310,7 @@ class AgentManager:
                 
                 if self._is_trading_time():
                     try:
-                        agent.run_once()
+                        _run_checked()
                     except Exception as e:
                         self.log.error(f"  Agent {agent_module} run failed: {e}")
                 else:
