@@ -96,6 +96,19 @@ class EngineProposal:
     gate_details: dict
     net_r_improvement: float  # validation net R delta
     confidence: float  # 0-1
+    # Governance metadata. Defaults keep every existing constructor working.
+    # The optimizer fills fitted_quarter when the proposal is made; a LATER
+    # optimization of the same change in a LATER quarter is what would set
+    # confirmed_quarter. apply_decision() refuses to act without both when
+    # governance_require_oos is on.
+    fitted_quarter: str = ""
+    confirmed_quarter: str = ""
+    actionable_from: str | None = None
+
+
+def quarter_of(d: date) -> str:
+    """Calendar quarter label, e.g. 2026-Q4. One definition for fit/confirm."""
+    return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # DATA LOADING
@@ -614,7 +627,8 @@ def optimize_engine(engine: str, n_trials: int = 100) -> EngineProposal:
         gates_passed=gate_results["all_passed"],
         gate_details=gate_results,
         net_r_improvement=round(net_r_improvement, 4),
-        confidence=confidence
+        confidence=confidence,
+        fitted_quarter=quarter_of(date.today()),
     )
     
     logger.info(f"Optimization complete for {engine}: net_r_improvement={net_r_improvement:.4f}, gates_passed={gate_results['all_passed']}, confidence={confidence:.2f}")

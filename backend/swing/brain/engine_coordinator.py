@@ -313,6 +313,25 @@ def apply_decision(decision: CoordinatorDecision, intelligence: dict) -> bool:
     prop = decision.proposal
     try:
         engine = prop.engine
+
+        # Governance before any mutation. Imported lazily: backtester_and_
+        # change_manager is the generic proposal path and importing it at
+        # module level here risks a cycle. Both governance switches default
+        # OFF in code, so this is a no-op unless the database enables them.
+        from swing.brain.backtester_and_change_manager import governance_allows
+        ok, why = governance_allows({
+            "fitted_quarter": getattr(prop, "fitted_quarter", "") or "",
+            "confirmed_quarter": getattr(prop, "confirmed_quarter", "") or "",
+            "actionable_from": getattr(prop, "actionable_from", None),
+        })
+        if not ok:
+            logger.warning(f"  governance refused {engine}: {why}")
+            # Not a failure: the proposal is meant to accumulate until the
+            # boundary. The caller counts it as deferred, not as an error.
+            decision.action = "DEFER"
+            decision.reason = f"governance: {why}"
+            return False
+
         eng = intelligence.setdefault("engines", {}).setdefault(engine, {})
         section = eng.setdefault("entry_params", {})
         rollback: dict = {}
@@ -555,7 +574,11 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
                         high_impact=decision.proposal.net_r_improvement > 0.2,
                     )
                 else:
-                    logger.error(f"Failed to apply decision for {engine}")
+                    if decision.action == "DEFER":
+                        deferred_count += 1
+                        logger.warning(f"Deferred {engine}: {decision.reason}")
+                    else:
+                        logger.error(f"Failed to apply decision for {engine}")
 
             elif decision.action == "REJECT":
                 rejected_count += 1
