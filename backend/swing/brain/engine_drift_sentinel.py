@@ -25,7 +25,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_bool, cfg_int, cfg_float
+from config import get_supabase, cfg_bool, cfg_int, cfg_float, fetch_all
 
 from swing.brain.engine_agent_base import EngineAgentBase
 
@@ -110,10 +110,10 @@ class EngineDriftSentinel(EngineAgentBase):
             "regime_at_entry,vol_bucket_at_entry"
         ).eq("source", engine).gte("exit_date", since).execute().data or []
         
-        intraday_data = sb.table("intraday_setups").select(
+        intraday_data = fetch_all(lambda: sb.table("intraday_setups").select(
             "symbol,strategy,r_multiple,trade_date,outcome_pct,"
             "mfe,mae,atr_pct,regime_at_detection,vol_bucket,triggered"
-        ).eq("strategy", engine).gte("trade_date", since).execute().data or []
+        ).eq("strategy", engine).gte("trade_date", since))
         
         # Normalize
         all_trades = []

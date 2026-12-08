@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_bool, cfg_int, cfg_float
+from config import get_supabase, cfg_bool, cfg_int, cfg_float, fetch_all
 
 from swing.brain.engine_agent_base import EngineAgentBase
 
@@ -129,9 +129,9 @@ class EngineDataQualityAgent(EngineAgentBase):
         since = (datetime.now() - timedelta(days=30)).isoformat()
         
         # Get allocation decisions for this engine
-        decisions = sb.table("allocation_decisions").select(
+        decisions = fetch_all(lambda: sb.table("allocation_decisions").select(
             "verdict"
-        ).eq("source", engine).gte("decided_at", since).execute().data or []
+        ).eq("source", engine).gte("decided_at", since))
         
         if not decisions:
             return {"pass": False, "reason": "No allocation decisions", "fill_rate": 0.0}

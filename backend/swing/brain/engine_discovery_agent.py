@@ -28,7 +28,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_bool, cfg_int, cfg_float
+from config import get_supabase, cfg_bool, cfg_int, cfg_float, fetch_all
 
 from swing.brain.engine_agent_base import EngineAgentBase
 
@@ -111,12 +111,12 @@ class EngineDiscoveryAgent(EngineAgentBase):
         since = (datetime.now() - timedelta(days=lookback_days)).isoformat()
         
         # Fetch from signal_log with outcomes
-        rows = sb.table("signal_log").select(
+        rows = fetch_all(lambda: sb.table("signal_log").select(
             "date,symbol,strategy,signal_type,signal_subtype,score,"
             "outcome_category,outcome_return_pct,r_multiple,pnl_pct,"
             "regime_at_entry,computed_regime,bb_context,vwap_alignment,"
             "volume_ratio,delivery_pct,sector,market_cap,signal_threshold_*"
-        ).gte("date", since).execute().data or []
+        ).gte("date", since))
         
         df = pd.DataFrame(rows)
         if df.empty:
@@ -137,10 +137,10 @@ class EngineDiscoveryAgent(EngineAgentBase):
         since = (datetime.now() - timedelta(days=lookback_days)).isoformat()
         
         # Get signals with filter_reason that had WIN outcome
-        rows = sb.table("signal_log").select(
+        rows = fetch_all(lambda: sb.table("signal_log").select(
             "date,symbol,strategy,signal_type,filter_reason,score,"
             "outcome_category,outcome_return_pct,r_multiple"
-        ).gte("date", since).not_.is_("filter_reason", "null").execute().data or []
+        ).gte("date", since).not_.is_("filter_reason", "null"))
         
         refused_wins = []
         for r in rows:
@@ -187,9 +187,9 @@ class EngineDiscoveryAgent(EngineAgentBase):
         since = (datetime.now() - timedelta(days=lookback_days)).isoformat()
         
         # Get all large moves from stock_data_daily
-        rows = sb.table("stock_data_daily").select(
+        rows = fetch_all(lambda: sb.table("stock_data_daily").select(
             "date,symbol,close_pct,volume,sector"
-        ).gte("date", since).execute().data or []
+        ).gte("date", since), order_by="symbol,date")
         
         df = pd.DataFrame(rows)
         if df.empty:
@@ -200,7 +200,7 @@ class EngineDiscoveryAgent(EngineAgentBase):
         large_moves = df[df["abs_move"] > 5].copy()
         
         # Check which had no signal that day
-        signals = sb.table("signal_log").select("date,symbol").gte("date", since).execute().data or []
+        signals = fetch_all(lambda: sb.table("signal_log").select("date,symbol").gte("date", since))
         signal_pairs = set((s["date"], s["symbol"]) for s in signals)
         
         unseen = []

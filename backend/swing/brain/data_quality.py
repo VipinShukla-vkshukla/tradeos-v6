@@ -42,12 +42,14 @@ class QualityGate:
 
 def check_signal_completeness(engine: str, days: int = 60) -> QualityGate:
     """Check if engine has sufficient signal coverage."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     end_date = date.today()
     start_date = end_date - timedelta(days=days)
     
-    rows = sb.table("signal_log").select("date").eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+    rows = fetch_all(lambda: sb.table("signal_log").select("date")
+                              .eq("source", engine).gte("date", str(start_date))
+                              .lte("date", str(end_date)))
     
     if not rows:
         return QualityGate("signal_completeness", False, f"No signals for {engine} in {days}d", "CRITICAL", {"signals": 0})
@@ -64,12 +66,14 @@ def check_signal_completeness(engine: str, days: int = 60) -> QualityGate:
 
 def check_outcome_completeness(engine: str, days: int = 60) -> QualityGate:
     """Check if signals have outcome data."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     end_date = date.today()
     start_date = date.today() - timedelta(days=days)
     
-    rows = sb.table("signal_log").select("outcome_category").eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+    rows = fetch_all(lambda: sb.table("signal_log").select("outcome_category")
+                              .eq("source", engine).gte("date", str(start_date))
+                              .lte("date", str(end_date)))
     
     if not rows:
         return QualityGate("outcome_completeness", False, "No signals to check", "CRITICAL", {"signals": 0})
@@ -86,7 +90,7 @@ def check_outcome_completeness(engine: str, days: int = 60) -> QualityGate:
 
 def check_param_stability(engine: str, days: int = 30) -> QualityGate:
     """Check if engine params have been stable (no excessive changes)."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     cutoff = str(date.today() - timedelta(days=days))
     
@@ -103,12 +107,14 @@ def check_param_stability(engine: str, days: int = 30) -> QualityGate:
 
 def check_regime_coverage(engine: str, days: int = 60) -> QualityGate:
     """Check if engine has signals across multiple regimes."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     end_date = date.today()
     start_date = end_date - timedelta(days=days)
     
-    rows = sb.table("signal_log").select("computed_regime").eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+    rows = fetch_all(lambda: sb.table("signal_log").select("computed_regime")
+                              .eq("source", engine).gte("date", str(start_date))
+                              .lte("date", str(end_date)))
     
     if not rows:
         return QualityGate("regime_coverage", False, "No signals", "CRITICAL", {"regimes": 0})
@@ -125,12 +131,14 @@ def check_regime_coverage(engine: str, days: int = 60) -> QualityGate:
 
 def check_outcome_distribution(engine: str, days: int = 60) -> QualityGate:
     """Check outcome distribution isn't degenerate (all wins or all losses)."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     end_date = date.today()
     start_date = end_date - timedelta(days=days)
     
-    rows = sb.table("signal_log").select("outcome_category").eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+    rows = fetch_all(lambda: sb.table("signal_log").select("outcome_category")
+                              .eq("source", engine).gte("date", str(start_date))
+                              .lte("date", str(end_date)))
     
     if not rows:
         return QualityGate("outcome_distribution", False, "No signals", "CRITICAL", {})
@@ -155,7 +163,7 @@ def check_outcome_distribution(engine: str, days: int = 60) -> QualityGate:
 
 def check_data_freshness(engine: str, max_age_days: int = 3) -> QualityGate:
     """Check if latest signal data is fresh."""
-    from config import get_supabase
+    from config import get_supabase, fetch_all
     sb = get_supabase()
     
     row = sb.table("signal_log").select("date").eq("source", engine).order("date", desc=True).limit(1).execute().data

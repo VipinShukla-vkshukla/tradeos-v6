@@ -22,7 +22,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_bool, cfg_int
+from config import get_supabase, cfg_bool, cfg_int, fetch_all
 
 from swing.brain.engine_agent_base import EngineAgentBase
 
@@ -87,11 +87,11 @@ class EngineEntryAgent(EngineAgentBase):
         since = (datetime.now() - timedelta(days=lookback_days)).isoformat()
         
         # Fetch intraday_setups with trigger outcomes
-        data = sb.table("intraday_setups").select(
+        data = fetch_all(lambda: sb.table("intraday_setups").select(
             "symbol,strategy,engine,trade_date,triggered,entry_price,"
             "zone_high,zone_low,outcome_pct,r_multiple,p_trigger,"
             "regime_at_detection,vol_bucket,atr_pct,confidence"
-        ).gte("trade_date", since).execute().data or []
+        ).gte("trade_date", since))
         
         return data
     

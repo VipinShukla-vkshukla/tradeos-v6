@@ -33,7 +33,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg, cfg_bool, cfg_float, cfg_int, today_ist, IST
+from config import get_supabase, cfg, cfg_bool, cfg_float, cfg_int, today_ist, IST, fetch_all
 from swing.signals.engine_registry import (
     load_intelligence, save_intelligence, get_engine_intelligence,
     ENGINE_GROUPS, ENGINE_TO_GROUP, ENGINE_REGIME_MAP,
@@ -279,11 +279,11 @@ def load_engine_signals_60d(engine: str) -> list[dict]:
     end_date = today_ist()
     start_date = end_date - timedelta(days=60)
     
-    rows = sb.table("signal_log").select(
+    rows = fetch_all(lambda: sb.table("signal_log").select(
         "date,symbol,signal_type,outcome_category,outcome_return_pct,"
         "entry_price,stop_loss,target_price,current_price,"
         "vol_ratio,delivery_pct,rsi_daily,adx,rs_vs_nifty"
-    ).eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+    ).eq("source", engine).gte("date", str(start_date)).lte("date", str(end_date)))
     
     return rows or []
 
@@ -317,9 +317,9 @@ def get_group_returns(engine: str, days: int = 60) -> list[float]:
     for eng in group_engines:
         if eng == engine:
             continue
-        signals = sb.table("signal_log").select(
+        signals = fetch_all(lambda: sb.table("signal_log").select(
             "date,symbol,outcome_return_pct"
-        ).eq("source", eng).gte("date", str(start_date)).lte("date", str(end_date)).execute().data
+        ).eq("source", eng).gte("date", str(start_date)).lte("date", str(end_date)))
         
         for s in signals:
             if s.get("outcome_return_pct") is not None:

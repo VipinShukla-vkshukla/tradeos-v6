@@ -32,7 +32,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg, cfg_float, cfg_int, today_ist
+from config import get_supabase, cfg, cfg_float, cfg_int, today_ist, fetch_all
 from swing.signals.engine_registry import (
     load_intelligence, save_intelligence, ALL_ENGINES, ENGINE_GROUPS,
     ENGINE_TO_GROUP, ENGINE_PARAM_SPACES, ENGINE_REGIME_MAP,
@@ -124,13 +124,11 @@ def load_engine_signals(engine: str, start_date: str, end_date: str) -> pd.DataF
     
     # Get signal_log detections for this engine
     # signal_log stores engine in 'source' or 'strategy' field
-    query = sb.table("signal_log").select(
+    rows = fetch_all(lambda: sb.table("signal_log").select(
         "date,symbol,strategy,signal_type,source,entry_price,stop_loss,"
         "target_price,quantity,position_state,r_multiple,outcome_category,"
         "pnl_pct,regime_at_entry,computed_regime,signal_score"
-    ).eq("source", engine).gte("date", start_date).lte("date", end_date)
-    
-    rows = query.execute().data
+    ).eq("source", engine).gte("date", start_date).lte("date", end_date))
     if not rows:
         return pd.DataFrame()
     
@@ -143,11 +141,11 @@ def load_engine_signals(engine: str, start_date: str, end_date: str) -> pd.DataF
 def load_all_signals(start_date: str, end_date: str) -> pd.DataFrame:
     """Load signals for all engines in date range."""
     sb = get_supabase()
-    rows = sb.table("signal_log").select(
+    rows = fetch_all(lambda: sb.table("signal_log").select(
         "date,symbol,strategy,signal_type,source,entry_price,stop_loss,"
         "target_price,quantity,position_state,r_multiple,outcome_category,"
         "pnl_pct,regime_at_entry,computed_regime,signal_score"
-    ).gte("date", start_date).lte("date", end_date).execute().data
+    ).gte("date", start_date).lte("date", end_date))
     
     if not rows:
         return pd.DataFrame()

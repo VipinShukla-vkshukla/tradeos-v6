@@ -24,7 +24,7 @@ from collections import defaultdict
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_bool
+from config import get_supabase, cfg_bool, fetch_all
 from swing.signals.engine_registry import (
     load_intelligence, ENGINE_GROUPS, ENGINE_TO_GROUP, ENGINE_REGIME_MAP,
     get_engine_intelligence, get_engine_regime_weight, is_engine_runnable,
@@ -293,12 +293,11 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
             # Intraday: use intraday_setups
             # Time window (days=60) already bounds the result set. No artificial
             # limit — we need every row for an accurate correlation coefficient.
-            rows = (sb.table("intraday_setups")
+            rows = fetch_all(lambda: sb.table("intraday_setups")
                       .select("trade_date,outcome_pct")
                       .eq("strategy", engine)
                       .gte("trade_date", str(start_date))
-                      .lte("trade_date", str(end_date))
-                      .execute().data)
+                      .lte("trade_date", str(end_date)))
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_pct") is not None:
@@ -308,12 +307,11 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
             # `strategy` is the engine column on signal_output_daily
             # (strategy_source is never-populated — see allocation/scoring.py line 908-909)
             # Time window already bounds the result set. No artificial limit.
-            rows = (sb.table("signal_output_daily")
+            rows = fetch_all(lambda: sb.table("signal_output_daily")
                       .select("date,outcome_return_pct")
                       .eq("strategy", engine)
                       .gte("date", str(start_date))
-                      .lte("date", str(end_date))
-                      .execute().data)
+                      .lte("date", str(end_date)), order_by="symbol,date")
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_return_pct") is not None:
