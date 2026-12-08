@@ -6430,8 +6430,42 @@ class IntradayEngine:
         # An empty map fails open, which is the documented behaviour.
         self._verdicts = {}
 
-        if not cfg_bool("alloc_shadow_enabled", False):
+        if not cfg_bool("alloc_shadow_enabled", True):
             return
+
+        # Always compute and record the hurdle (bar) for each framework,
+        # even when there are no proposals. This ensures the dashboard has
+        # a current bar value to display.
+        from intraday.session import session_state
+        from intraday import market_context as mkt
+        st = session_state()
+        mc = mkt.from_context(self._index_ctx)
+        minutes_left = max(st.minutes_to_squareoff or 0, 0)
+        today = today_ist().isoformat()
+        swing_used = len([x for x in self.positions
+                          if (x.get("framework") or "SWING").upper() == "SWING"
+                          and str(x.get("entry_date") or "")[:10] == today])
+        swing_max = max(cfg_int("swing_max_new_per_day", 2), 1)
+        intra_max = max(cfg_int("intraday_max_new_per_day", 4), 1)
+        slots = {"SWING":    max(swing_max - swing_used, 0),
+                 "INTRADAY": max(intra_max - self._entries_today(), 0)}
+
+        # Record bar for each framework that has slots (or had slots earlier)
+        # SWING bucket from swing's own regime, INTRADAY from mc.state
+        from allocation import hurdle as H
+        swing_regime = (self._policy or {}).get("_current_regime") or "NEUTRAL"
+        intraday_regime = mc.state
+        if slots["SWING"] >= 0:  # record even at 0 slots so bar is visible
+            self._allocator.record_bar("SWING",
+                                       H.regime_bucket(swing_regime),
+                                       slots["SWING"], 0,  # swing_minutes_left=0
+                                       max_slots=swing_max)
+        if slots["INTRADAY"] >= 0:
+            self._allocator.record_bar("INTRADAY",
+                                       H.regime_bucket(intraday_regime),
+                                       slots["INTRADAY"], minutes_left,
+                                       max_slots=intra_max)
+
         if not entries and not setups:
             return
 

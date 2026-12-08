@@ -1260,3 +1260,56 @@ class Allocator:
                                  f"will retry next flush: {e}")
 
         return n
+
+    def record_bar(self, framework: str, bucket: str, slots_left: int,
+                   minutes_left: int, max_slots: int | None = None) -> float | None:
+        """
+        Compute and record the hurdle (bar) for a framework without any proposals.
+        
+        This ensures the dashboard always has a current bar value even when no
+        candidates exist for a framework in a given cycle. The row is written
+        with verdict="BAR" so it's distinguishable from real decisions.
+        """
+        try:
+            cached = (getattr(self, "_hurdle_populations", None) or {}).get((framework, bucket))
+            bar, inputs = H.hurdle(bucket, slots_left, minutes_left, framework, self.sb,
+                                   max_slots=max_slots, cached_population=cached)
+            if bar in (float("inf"), float("-inf")):
+                return None
+            bar = round(bar, 5)
+            row = {
+                "decided_at": datetime.now(IST).isoformat(),
+                "repeat_count": 1,
+                "first_decided_at": datetime.now(IST).isoformat(),
+                "symbol": f"BAR_{framework}",
+                "framework": framework,
+                "product": "BAR",
+                "direction": "LONG",
+                "source": "BAR",
+                "verdict": "BAR",
+                "reason": "hurdle snapshot",
+                "sub_engine": None,
+                "entry": 0.0,
+                "stop": 0.0,
+                "target": 0.0,
+                "quantity": 0,
+                "edge": None,
+                "e_r": None,
+                "cost_r": None,
+                "r_target": None,
+                "friction": None,
+                "hold_days": None,
+                "prior_n": None,
+                "prior_below_floor": None,
+                "hurdle": bar,
+                "hurdle_inputs": inputs,
+                "regime_bucket": bucket,
+                "native_rank": 0.0,
+                "shadow": True,
+                "meta": None,
+            }
+            self._buffer.append(row)
+            return bar
+        except Exception as e:
+            logger.debug(f"  allocator: record_bar failed for {framework}: {e}")
+            return None
