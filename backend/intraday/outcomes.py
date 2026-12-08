@@ -41,6 +41,7 @@ from datetime import date, datetime, timedelta
 from loguru import logger
 from config import IST, get_supabase, cfg, cfg_int, today_ist, fetch_all
 from intraday import direction as D
+from ml.feature_store import record_resolved_outcome
 # THE SAME CONSTANTS THE DAEMON'S OWN EXIT READS, not copies of them. run.py
 # leaves its loop when `is_trading_session()` goes false, which is COOLDOWN_TO;
 # the guard below must clear before that instant or the daemon can never score
@@ -368,6 +369,23 @@ def resolve_day(trade_date: str | None = None, sb=None,
             sb.table("intraday_setups").update(payload).eq("id", r["id"]).execute()
             tally[outcome] += 1
             resolved += 1
+            # ── Record ML label for training loop ─────────────────────
+            try:
+                risk_pct = float(r.get("risk_pct") or 0)
+                r_multiple = (pct / risk_pct) if risk_pct > 0 else 0.0
+                record_resolved_outcome(
+                    symbol=sym,
+                    framework="INTRADAY",
+                    engine=r.get("engine") or r.get("strategy") or "UNKNOWN",
+                    trade_date=d,
+                    r_multiple=r_multiple,
+                    win=(outcome == "TARGET"),
+                    outcome_pct=round(pct - cost, 3),
+                    hold_days=0.0,
+                    sb=sb,
+                )
+            except Exception as e:
+                logger.debug(f"  outcomes: failed to record ML label for {sym}: {e}")
         except Exception as e:
             logger.debug(f"  outcomes: update failed for {sym}: {e}")
 

@@ -1652,6 +1652,12 @@ class IntradayEngine:
         """
         Which contexts are too old to decide on, and by how much.
 
+        Only checks symbols that matter for trading decisions:
+        - Open positions (must manage stops)
+        - Today's intraday universe (top N actively evaluated)
+        - Index (regime gate)
+
+        Bench-only contexts are excluded — they are LTP-only, not decision-critical.
         A dead socket with a live cache is the failure this answers. Unknown age
         counts as stale — "we do not know when this was true" is not a reason to
         proceed.
@@ -1659,8 +1665,19 @@ class IntradayEngine:
         limit = (max_age_s if max_age_s is not None
                  else cfg_float("intraday_context_max_age_s", 420.0))
         now = datetime.now(IST)
-        return {s: c.age_seconds(now) for s, c in (self._contexts or {}).items()
-                if c.is_stale(limit, now)}
+
+        # Symbols that actually need fresh contexts for decisions
+        decision_symbols = set()
+        decision_symbols.update(p["symbol"] for p in self.positions if p.get("symbol"))
+        decision_symbols.update(self._universe)
+        from intraday.market_context import INDEX_SYMBOL
+        decision_symbols.add(INDEX_SYMBOL)
+
+        return {
+            s: c.age_seconds(now)
+            for s, c in (self._contexts or {}).items()
+            if s in decision_symbols and c.is_stale(limit, now)
+        }
 
     def watch_symbols(self) -> list[str]:
         """

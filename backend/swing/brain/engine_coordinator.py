@@ -491,6 +491,8 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
     # Coordinator only runs evening-specific agents (data quality, drift sentinel).
     logger.info("Phase 1: Continuous agents managed by intraday daemon (skipped in coordinator)")
 
+    agent_results: dict = {}
+
     # ── PHASE 2: Run data quality checks (pre-optimization gate) ─────────────
     logger.info("Phase 2: Running data quality checks...")
     dq_agent = EngineDataQualityAgent()

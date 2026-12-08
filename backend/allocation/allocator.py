@@ -51,6 +51,7 @@ from ml.edge_predictor import (
     predict_edge_for_engine, train_edge_models, get_predictor,
     EdgePredictor, MIN_SAMPLES_PER_ENGINE,
 )
+from ml.feature_store import record_proposal_features
 
 TAKE, DEFER, DECLINE = P.TAKE, P.DEFER, P.DECLINE
 
@@ -805,6 +806,23 @@ class Allocator:
                         "above_200dma_pct": (p.meta or {}).get("above_200dma_pct"),
                         "fii_net_20d": (p.meta or {}).get("fii_net_20d"),
                     }
+                    # ── Record ML features for training loop ──────────────────
+                    try:
+                        record_proposal_features(
+                            symbol=p.symbol,
+                            framework=p.framework,
+                            engine=engine_key,
+                            trade_date=today_ist().isoformat(),
+                            features=ml_features,
+                            context={
+                                "regime": regime,
+                                "slots_left": slots_left,
+                                "fw_slots": fw_slots,
+                                "direction": p.direction,
+                            },
+                        )
+                    except Exception as e:
+                        logger.debug(f"  allocator: failed to record ML features for {p.symbol}: {e}")
                     ml_edge, ml_weight = self._ml_edge_for(engine_key, ml_features)
                     if ml_weight > 0 and sc["edge"] is not None:
                         empirical_edge = sc["edge"]

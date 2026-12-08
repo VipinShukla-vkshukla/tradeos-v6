@@ -23,8 +23,16 @@ from typing import Optional
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
+# Log root: overridable via TRADEOS_LOG_ROOT; defaults to /var/log/tradeos.
+# Directory creation is best-effort: a permission error here must not crash
+# the import (and therefore the whole pipeline step), since log writes are
+# deferred to per-entry _write_jsonl calls which attempt the dir again.
 LOG_ROOT = Path(os.environ.get("TRADEOS_LOG_ROOT", "/var/log/tradeos")).resolve()
-LOG_ROOT.mkdir(parents=True, exist_ok=True)
+
+try:
+    LOG_ROOT.mkdir(parents=True, exist_ok=True)
+except OSError as exc:  # pragma: no cover - environment-dependent
+    print(f"[tradeos] WARNING: could not create log root {LOG_ROOT}: {exc}")
 
 # Subdirectories
 AGENT_LOGS_DIR = LOG_ROOT / "agents"
@@ -33,11 +41,13 @@ ERROR_LOGS_DIR = LOG_ROOT / "errors"
 DECISION_LOGS_DIR = LOG_ROOT / "decisions"
 MODEL_INFERENCE_DIR = LOG_ROOT / "model_inference"
 PIPELINE_RUNS_DIR = LOG_ROOT / "pipeline_runs"
-ERROR_LOGS_DIR = LOG_ROOT / "errors"
 
-for d in [LOG_ROOT, AGENT_LOGS_DIR, PIPELINE_LOGS_DIR, ERROR_LOGS_DIR, 
-          DECISION_LOGS_DIR, MODEL_INFERENCE_DIR, LOG_ROOT / "pipeline_runs"]:
-    d.mkdir(parents=True, exist_ok=True)
+for d in [LOG_ROOT, AGENT_LOGS_DIR, PIPELINE_LOGS_DIR, ERROR_LOGS_DIR,
+          DECISION_LOGS_DIR, MODEL_INFERENCE_DIR, PIPELINE_RUNS_DIR]:
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # pragma: no cover - environment-dependent
+        print(f"[tradeos] WARNING: could not create log dir {d}: {exc}")
 
 # ─── Core Types ──────────────────────────────────────────────────────────────
 
@@ -102,20 +112,25 @@ class LocalLogWriter:
     def __init__(self, agent_name: str, log_root: str = None):
         self.agent_name = agent_name
         self.log_root = Path(os.environ.get("TRADEOS_LOG_ROOT", "/var/log/tradeos")).resolve()
-        self.log_root.mkdir(parents=True, exist_ok=True)
-        
+        try:
+            self.log_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # pragma: no cover - environment-dependent
+            print(f"[tradeos] WARNING: could not create log root {self.log_root}: {exc}")
+
         # Create subdirectories
-        self.agent_dir = Path("/var/log/tradeos/agents")
-        self.pipeline_dir = Path("/var/log/tradeos/pipeline")
-        self.error_dir = Path("/var/log/tradeos/errors")
-        self.decision_dir = Path("/var/log/tradeos/decisions")
-        self.model_dir = Path("/var/log/tradeos/model_inference")
-        self.pipeline_dir = Path("/var/log/tradeos/pipeline_runs")
-        
-        for d in [self.log_root, Path("/var/log/tradeos/agents"), Path("/var/log/tradeos/pipeline"),
-                  Path("/var/log/tradeos/errors"), Path("/var/log/tradeos/decisions"),
-                  Path("/var/log/tradeos/model_inference"), Path("/var/log/tradeos/pipeline_runs")]:
-            Path(d).mkdir(parents=True, exist_ok=True)
+        self.agent_dir = self.log_root / "agents"
+        self.pipeline_dir = self.log_root / "pipeline"
+        self.error_dir = self.log_root / "errors"
+        self.decision_dir = self.log_root / "decisions"
+        self.model_dir = self.log_root / "model_inference"
+        self.pipeline_dir = self.log_root / "pipeline_runs"
+
+        for d in [self.log_root, self.agent_dir, self.pipeline_dir, self.error_dir,
+                  self.decision_dir, self.model_dir, self.log_root / "pipeline_runs"]:
+            try:
+                Path(d).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:  # pragma: no cover - environment-dependent
+                print(f"[tradeos] WARNING: could not create log dir {d}: {exc}")
     
     def _get_agent_log_path(self, agent_name: str, dt: datetime = None) -> Path:
         """Get the log file path for an agent on a specific date."""
