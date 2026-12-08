@@ -51,8 +51,14 @@ function computeSleeve(cfg: Record<string, string>, fw: Framework): number {
     const v = Number(JSON.parse(cfg['capital_snapshot'] ?? '{}').configured);
     if (Number.isFinite(v) && v > 0) totalCapital = v;
   } catch { /* snapshot not persisted yet — keep the fallback, same as OperatorPanel.tsx */ }
-  const key = fw === 'SWING' ? 'swing_capital' : 'intraday_capital';
-  const v = parseFloat(cfg[key] ?? '');
+  // swing_total_capital / intraday_total_capital are the operator's
+  // authoritative sleeves. The older *_capital keys and the persisted
+  // capital_snapshot are fallbacks only: the snapshot once held swing+intraday
+  // SUMMED in paper mode (Rs 8L against a Rs 5L account), and reading it first
+  // displayed exactly that.
+  const key = fw === 'SWING' ? 'swing_total_capital' : 'intraday_total_capital';
+  const legacy = fw === 'SWING' ? 'swing_capital' : 'intraday_capital';
+  const v = parseFloat(cfg[key] ?? cfg[legacy] ?? '');
   return Number.isFinite(v) ? v : totalCapital;
 }
 
