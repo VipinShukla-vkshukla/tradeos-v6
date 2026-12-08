@@ -86,6 +86,7 @@ from swing.signals.engine_params import (
     get_rvs_params, get_sec_params,
     get_regime_weight, ENGINE_PARAM_SPACES,
 )
+from swing.signals.engines_stage8 import run_pead, run_acc
 from swing.signals.regime_alignment import (
     get_unified_regime, get_engine_regime_weight_unified,
     get_regime_aligned_engines, compute_regime_weighted_score,
@@ -2043,11 +2044,18 @@ def main():
     mom_results = run_mom_continuation(stock_map, sector_rank, regime_name)
     rvs_results = run_reversal_setup(stock_map, sector_rank, regime_name)
     sec_results = run_sector_rotation(stock_map, sector_rank, regime_name)
+    # Stage 8 engines. They were documented ACTIVE but never called anywhere,
+    # so they produced nothing and could accumulate no record. Wired here like
+    # every other engine: their lifecycle (ACTIVE / SHADOW / RETIRED) is read
+    # from the registry, so an engine can be shadowed without a code change.
+    pead_results = run_pead(stock_map, sector_rank)
+    acc_results = run_acc(stock_map, sector_rank)
 
     all_candidates = (
         set(ctl_results) | set(sbs_results) | set(tpo_results) |
         set(vbd_results) | set(iad_results) | set(rsb_results) |
-        set(mom_results) | set(rvs_results) | set(sec_results)
+        set(mom_results) | set(rvs_results) | set(sec_results) |
+        set(pead_results) | set(acc_results)
     )
 
     eap_adjustments = run_eap_overlay(
@@ -2058,6 +2066,7 @@ def main():
         "CTL": ctl_results, "SBS": sbs_results, "TPO": tpo_results,
         "VBD": vbd_results, "IAD": iad_results, "RSB": rsb_results,
         "MOM": mom_results, "RVS": rvs_results, "SEC": sec_results,
+        "PEAD": pead_results, "ACC": acc_results,
     }
 
     # ── Engine lifecycle (migration 006) ─────────────────────────────────────
