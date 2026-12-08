@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from loguru import logger
 from config import today_ist, is_kill_switch_active, cfg, cfg_bool, cfg_int
 from logs.pipeline_formatter import print_summary
+from pipeline_trace import emit_trace as _emit_trace
 
 
 def run_step(name: str, fn, fatal: bool = True) -> dict:
@@ -38,13 +39,25 @@ def run_step(name: str, fn, fatal: bool = True) -> dict:
     logger.info(f"  {name}")
     logger.info(f"{'─'*60}")
     t0 = time.time()
+    _emit_trace("started", name, fatal=fatal)
     try:
         result  = fn()
         elapsed = time.time() - t0
+        _emit_trace(
+            "finished", name, elapsed_s=round(elapsed, 3), ok=True, fatal=fatal
+        )
         logger.info(f"✓ {name} done in {elapsed:.1f}s")
         return {"ok": True, "result": result, "elapsed": elapsed}
     except Exception as e:
         elapsed = time.time() - t0
+        _emit_trace(
+            "failed",
+            name,
+            elapsed_s=round(elapsed, 3),
+            ok=False,
+            fatal=fatal,
+            error_type=type(e).__name__,
+        )
         logger.error(f"✗ {name} FAILED in {elapsed:.1f}s: {e}")
         if fatal:
             raise

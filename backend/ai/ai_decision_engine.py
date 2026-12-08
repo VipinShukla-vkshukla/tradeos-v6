@@ -96,6 +96,7 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config import get_supabase, today_ist, is_kill_switch_active, cfg, cfg_float, cfg_int, get_trade_date, fetch_all
+from pipeline_trace import emit_trace
 
 DRY_RUN = os.getenv("DRY_RUN", "").lower() in ("1", "true", "yes")
 
@@ -1168,11 +1169,22 @@ def call_ai(prompt: str) -> dict | None:
 
         if _looks_truncated(full_text):
             if attempt < len(token_budgets):
+                emit_trace(
+                    "truncation_retry", "24_ai_decision_engine",
+                    attempt=attempt, max_tokens=max_tokens,
+                    next_max_tokens=token_budgets[attempt],
+                    output_chars=len(full_text),
+                )
                 logger.warning(
                     f"Response truncated at max_tokens={max_tokens} "
                     f"({len(full_text)} chars) — retrying at {token_budgets[attempt]}"
                 )
                 continue
+            emit_trace(
+                "truncation_retry_exhausted", "24_ai_decision_engine",
+                attempt=attempt, max_tokens=max_tokens,
+                output_chars=len(full_text),
+            )
             logger.warning(
                 f"Response still truncated at max_tokens={max_tokens} after retry — "
                 f"candidate count may need batching instead of a single call"
@@ -1382,16 +1394,55 @@ def call_ai_batched(ctx: dict, trade_date: str, batch_size: int = 0,
         # AI call failed": returns a real, empty-but-truthy result rather
         # than None, so the caller's `if not result:` ML-fallback branch
         # does not fire over having nothing left to ask.
+        emit_trace(
+            "candidates_prepared", "24_ai_decision_engine",
+            candidate_count=len(cands), symbols_to_rank=0,
+            batch_size=batch_size, batches=0,
+        )
         return {"ranked_candidates": []}
     # rank_only only when to_rank is a STRICT subset — passing the full
     # symbol list would add build_prompt's "SCOPE FOR THIS RESPONSE" text
     # for no reason, a needless behaviour change on a day nothing is cached.
     only = to_rank if len(to_rank) < len(symbols) else None
+    n_batches = 1 if len(to_rank) <= batch_size else (
+        (len(to_rank) + batch_size - 1) // batch_size
+    )
+    emit_trace(
+        "candidates_prepared", "24_ai_decision_engine",
+        candidate_count=len(cands), symbols_to_rank=len(to_rank),
+        batch_size=batch_size, batches=n_batches,
+    )
 
     # One call is cheaper and keeps a single global rank order, so it stays the
     # path for a field small enough to answer in one response.
     if len(to_rank) <= batch_size:
-        return call_ai(build_prompt(ctx, trade_date, rank_only=only) + suffix)
+        emit_trace(
+            "batch_started", "24_ai_decision_engine",
+            batch=1, batches=1, batch_size=batch_size,
+            requested_count=len(to_rank), candidate_count=len(cands),
+            symbols_to_rank=len(to_rank),
+        )
+        t0 = time.time()
+        try:
+            result = call_ai(build_prompt(ctx, trade_date, rank_only=only) + suffix)
+            elapsed = time.time() - t0
+            returned_count = len((result or {}).get("ranked_candidates") or [])
+            emit_trace(
+                "batch_finished" if result else "batch_failed",
+                "24_ai_decision_engine",
+                batch=1, batches=1, batch_size=batch_size,
+                requested_count=len(to_rank), returned_count=returned_count,
+                elapsed_s=round(elapsed, 3), ok=bool(result),
+            )
+            return result
+        except Exception as e:
+            emit_trace(
+                "batch_failed", "24_ai_decision_engine",
+                batch=1, batches=1, batch_size=batch_size,
+                requested_count=len(to_rank), elapsed_s=round(time.time() - t0, 3),
+                ok=False, error_type=type(e).__name__,
+            )
+            raise
 
     batches = [to_rank[i:i + batch_size] for i in range(0, len(to_rank), batch_size)]
     logger.info(f"  {len(to_rank)} candidates exceeds the {batch_size}-per-call "
@@ -1405,7 +1456,32 @@ def call_ai_batched(ctx: dict, trade_date: str, batch_size: int = 0,
 
     for i, group in enumerate(batches, start=1):
         logger.info(f"  batch {i}/{len(batches)}: {', '.join(group)}")
-        part = call_ai(build_prompt(ctx, trade_date, rank_only=group) + suffix)
+        emit_trace(
+            "batch_started", "24_ai_decision_engine",
+            batch=i, batches=len(batches), batch_size=batch_size,
+            requested_count=len(group), candidate_count=len(cands),
+            symbols_to_rank=len(to_rank),
+        )
+        t0 = time.time()
+        try:
+            part = call_ai(build_prompt(ctx, trade_date, rank_only=group) + suffix)
+        except Exception as e:
+            emit_trace(
+                "batch_failed", "24_ai_decision_engine",
+                batch=i, batches=len(batches), requested_count=len(group),
+                elapsed_s=round(time.time() - t0, 3), ok=False,
+                error_type=type(e).__name__,
+            )
+            raise
+        elapsed = time.time() - t0
+        returned_count = len((part or {}).get("ranked_candidates") or [])
+        emit_trace(
+            "batch_finished" if part else "batch_failed",
+            "24_ai_decision_engine",
+            batch=i, batches=len(batches), requested_count=len(group),
+            returned_count=returned_count, elapsed_s=round(elapsed, 3),
+            ok=bool(part),
+        )
         if not part:
             failed.append(group)
             logger.warning(f"  batch {i} returned nothing — {len(group)} "
@@ -2105,6 +2181,12 @@ def main():
             reused, symbols_to_rank = {}, [c.get("symbol") for c in candidates if c.get("symbol")]
     else:
         symbols_to_rank = [c.get("symbol") for c in candidates if c.get("symbol")]
+
+    emit_trace(
+        "reuse_checked", "24_ai_decision_engine",
+        candidate_count=len(candidates), symbols_to_rank=len(symbols_to_rank),
+        reused_count=len(reused), promoted_from_watch=bool(ctx.get("promoted_from_watch")),
+    )
 
     # Batched when the field is too large to answer in one response. Small
     # fields still go in a single call — see call_ai_batched.

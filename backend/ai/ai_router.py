@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
 from config import cfg, cfg_bool, cfg_int, AI_KEYS, AZURE_ENDPOINT, AZURE_DEPLOYMENT
 from ai.providers.base_provider import ConvictionResult, UNKNOWN_RESULT
+from pipeline_trace import emit_trace
 
 # ── OpenRouter per-process circuit breaker ─────────────────────────────
 # The :free tier shares a 50-request/day cap across ALL free models
@@ -139,27 +140,53 @@ def _openai_compat_once(client, model: str, prompt: str, max_tokens: int,
     """
     from ai.usage_tracker import log_usage
 
-    resp = client.chat.completions.create(
-        model=model,
-        max_tokens=max_tokens,
-        messages=[{"role": "user", "content": prompt}],
-        **extra,
+    started_mono = time.monotonic()
+    emit_trace(
+        "model_started", name, model=model, call_site=call_site,
+        max_tokens=max_tokens, framework=framework,
     )
-    log_usage(call_site, name, model, resp, framework)
-    choice = resp.choices[0]
-    if getattr(choice, "finish_reason", None) == "length":
-        used = getattr(getattr(resp, "usage", None), "completion_tokens", "?")
-        logger.warning(
-            f"  {name}/{model} stopped at the token limit "
-            f"(finish_reason=length, completion_tokens={used}, "
-            f"max_tokens={max_tokens}) — the response is incomplete. "
-            f"Raising max_tokens only helps if the model honours it; "
-            f"otherwise the request has to be split."
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            max_tokens=max_tokens,
+            messages=[{"role": "user", "content": prompt}],
+            **extra,
         )
-    text = (choice.message.content or "").strip()
-    if not text:
-        raise RuntimeError(f"{name}/{model} returned empty content")
-    return text
+        log_usage(call_site, name, model, resp, framework)
+        choice = resp.choices[0]
+        finish_reason = getattr(choice, "finish_reason", None)
+        if finish_reason == "length":
+            used = getattr(getattr(resp, "usage", None), "completion_tokens", "?")
+            logger.warning(
+                f"  {name}/{model} stopped at the token limit "
+                f"(finish_reason=length, completion_tokens={used}, "
+                f"max_tokens={max_tokens}) — the response is incomplete. "
+                f"Raising max_tokens only helps if the model honours it; "
+                f"otherwise the request has to be split."
+            )
+        text = (choice.message.content or "").strip()
+        if not text:
+            raise RuntimeError(f"{name}/{model} returned empty content")
+
+        usage = getattr(resp, "usage", None)
+        emit_trace(
+            "model_finished", name, model=model, call_site=call_site,
+            max_tokens=max_tokens, framework=framework,
+            elapsed_s=round(time.monotonic() - started_mono, 3),
+            finish_reason=finish_reason,
+            prompt_tokens=getattr(usage, "prompt_tokens", None),
+            completion_tokens=getattr(usage, "completion_tokens", None),
+            output_chars=len(text),
+        )
+        return text
+    except Exception as e:
+        emit_trace(
+            "model_failed", name, model=model, call_site=call_site,
+            max_tokens=max_tokens, framework=framework,
+            elapsed_s=round(time.monotonic() - started_mono, 3),
+            error_type=type(e).__name__,
+        )
+        raise
 
 
 def _get_provider(name: str):
@@ -218,6 +245,12 @@ def _call_with_timeout(fn, args, timeout_sec: int):
     """
     result: dict = {}
     provider_name = args[0] if args and len(args) > 0 else "unknown"
+    call_site = args[4] if len(args) > 4 else None
+    trace_fields = {
+        "call_site": call_site,
+        "max_tokens": args[3] if len(args) > 3 else None,
+        "timeout_sec": timeout_sec,
+    }
 
     def _wrapper():
         try:
@@ -226,6 +259,8 @@ def _call_with_timeout(fn, args, timeout_sec: int):
             result["error"] = sys.exc_info()[1]
 
     t = threading.Thread(target=_wrapper, daemon=True)
+    started_mono = time.monotonic()
+    emit_trace("provider_started", provider_name, **trace_fields)
     t.start()
     waited = 0
     step = 30  # heartbeat every 30s
@@ -238,10 +273,23 @@ def _call_with_timeout(fn, args, timeout_sec: int):
             f"  LLM call to {provider_name} still waiting on API response… "
             f"({waited}s elapsed, {timeout_sec}s timeout)"
         )
+    elapsed_s = time.monotonic() - started_mono
     if t.is_alive():
+        emit_trace(
+            "provider_timed_out", provider_name, elapsed_s=round(elapsed_s, 3),
+            **trace_fields,
+        )
         raise TimeoutError(f"LLM call to {provider_name} exceeded {timeout_sec}s")
     if "error" in result:
+        emit_trace(
+            "provider_failed", provider_name, elapsed_s=round(elapsed_s, 3),
+            error_type=type(result["error"]).__name__, **trace_fields,
+        )
         raise result["error"]
+    emit_trace(
+        "provider_finished", provider_name, elapsed_s=round(elapsed_s, 3),
+        **trace_fields,
+    )
     return result.get("value")
 
 

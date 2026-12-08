@@ -10,7 +10,7 @@ on:
 jobs:
   pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:                                          # ← ADD THIS
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true   # ← ADD THIS
     steps:
@@ -62,12 +62,12 @@ jobs:
           cd backend
           python run_pipeline.py
 
-      - name: Upload logs on failure
-        if: failure()
+      - name: Upload pipeline trace on cancellation/failure
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pipeline-logs-${{ github.run_id }}
-          path: backend/logs/
+          name: pipeline-trace-${{ github.run_id }}-${{ github.run_attempt }}
+          path: backend/logs/pipeline_trace_${{ github.run_id }}.jsonl
           retention-days: 7
 
       - name: Upload debug screenshots
