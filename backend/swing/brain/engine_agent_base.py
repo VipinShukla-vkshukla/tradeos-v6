@@ -317,13 +317,21 @@ class EngineAgentBase(ABC):
         trace_id = self._log_agent_start()
         
         self._start_run()
+        # Did this run actually change anything? The intelligence cache carries
+        # a hash of the document it last read/wrote, so comparing it across the
+        # run gives a first observable answer. It is a FALSE NEGATIVE by design
+        # for an agent that writes straight to Supabase without touching the
+        # cache -- so it is recorded on the result as evidence, not asserted as
+        # a failure. A caller (or tools/health) can decide how loud to be.
+        before_hash = _INTEL_CACHE.get("hash")
         try:
             result = self._execute()
+            changed = _INTEL_CACHE.get("hash") != before_hash
             duration_ms = int((time.time() - self._last_run_start) * 1000)
             self._end_run(success=True)
             # Local logging: agent complete
             self._log_agent_complete(trace_id, outputs=result, duration_ms=duration_ms)
-            return {"status": "success", **result}
+            return {"status": "success", **result, "intelligence_changed": changed}
         except Exception as e:
             duration_ms = int((time.time() - self._last_run_start) * 1000)
             error_msg = f"{type(e).__name__}: {e}"
