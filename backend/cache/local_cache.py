@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Optional
 
+from loguru import logger
+
 CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "cache")
 DB_PATH = os.path.join(CACHE_DIR, "tradeos_readcache.db")
 
@@ -49,7 +51,6 @@ ALLOWED: dict[str, str] = {
 
 WATERMARK_COL: dict[str, str] = {
     "intraday_setups": "id",
-    "signal_output_daily": "id",
     "allocation_decisions": "id",
     "intraday_broker_log": "id",
     "swing_same_day_candidates": "id",
@@ -67,15 +68,13 @@ SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
 APPEND_SYNC_WINDOW_DAYS = 7
 APPEND_DATE_COL: dict[str, str] = {
     "intraday_setups": "ts",
-    "signal_output_daily": "date",
-    "allocation_decisions": "executed_at",
+    "allocation_decisions": "trade_date",
     "intraday_broker_log": "ts",
     "swing_same_day_candidates": "date",
     "signal_log": "date",
 }
 APPEND_DATE_WINDOW: dict[str, int] = {
     "intraday_setups": 7,
-    "signal_output_daily": 7,
     "allocation_decisions": 90,
     "intraday_broker_log": 1,
     "swing_same_day_candidates": 1,
@@ -288,7 +287,13 @@ def _sync_append(table: str, sb, existing: list, wm) -> list[dict]:
             new_wm = wm
         _store(table, merged, new_wm)
         return merged
-    except Exception:
+    except Exception as e:
+        # A swallowed error here silently freezes the cache at whatever it
+        # holds. That is how a date column that did not exist (executed_at on
+        # allocation_decisions) went unnoticed: every sync failed and the cache
+        # simply served stale rows.
+        logger.warning(f"  local_cache: append sync failed for {table} ({e}) "
+                       f"— serving cached rows")
         return existing
 
 

@@ -258,3 +258,30 @@ def test_passthrough_preserves_count_exact():
         lc._real_sb = orig
         os.environ.pop("TRADEOS_LOCAL_CACHE", None)
         lc._invalidate_flag_cache()
+
+
+def test_every_cache_map_key_is_a_cached_table():
+    """A stale entry is how executed_at survived: nothing checked the maps agree."""
+    assert set(lc.WATERMARK_COL) <= set(lc.ALLOWED)
+    assert set(lc.APPEND_DATE_COL) <= set(lc.ALLOWED)
+    assert set(lc.APPEND_DATE_WINDOW) <= set(lc.ALLOWED)
+
+
+def test_allocation_decisions_date_column_exists_in_its_migration():
+    """
+    The column hardcoded for the append sync must be one the table really has.
+
+    This is the check that was missing when APPEND_DATE_COL named `executed_at`
+    on allocation_decisions: the query failed on every sync, the exception was
+    swallowed, and the cache served stale rows indefinitely.
+    """
+    import re
+    from pathlib import Path
+
+    migration = (Path(__file__).parent.parent / "db" / "migrations"
+                 / "041_allocation_decisions.sql")
+    sql = migration.read_text(encoding="utf-8")
+    col = lc.APPEND_DATE_COL["allocation_decisions"]
+    assert re.search(rf"\b{re.escape(col)}\b", sql), (
+        f"local_cache syncs allocation_decisions by '{col}', which the "
+        f"migration does not define")
