@@ -168,6 +168,12 @@ def resolve(sb, backfill: bool = False, limit_days: int = 120) -> dict:
     q = (sb.table("allocation_decisions")
            .select("id,trade_date,symbol,product,framework,verdict,entry,stop,target,outcome_r")
            .gte("trade_date", since).order("trade_date"))
+    # BAR rows are hurdle snapshots, not proposals: entry/stop/target are all 0,
+    # so counterfactual_r() can never score them and outcome_r stays NULL
+    # forever. Without this filter every BAR row ever written is re-fetched and
+    # re-walked on every resolve run. `verdict` is NOT NULL by schema, so neq
+    # drops only BAR and never a legacy row with a missing verdict.
+    q = q.neq("verdict", "BAR")
     if not backfill:
         q = q.is_("outcome_r", "null")
 
@@ -217,6 +223,45 @@ def resolve(sb, backfill: bool = False, limit_days: int = 120) -> dict:
     logger.success(f"  resolved {scored}, wrote {written}, {pending} still inside "
                    f"their {hold}-session window")
     return {"scored": scored, "written": written, "pending": pending}
+
+
+def allocator_beats_greedy(sb=None) -> bool:
+    """
+    Did taking beat declining, on the same counterfactual scale?
+
+    THE CLAIM IS ABOUT THE TRADES IT DID NOT TAKE. The previous check compared
+    TAKE edges against a `greedy_edge` column that no migration ever created
+    and no code ever wrote: the select failed, the exception was swallowed,
+    and the answer was False forever. `outcome_r` is written for BOTH
+    populations by resolve() below, so this asks the actual question with data
+    that exists. Paged, because allocation_decisions is one of the tables that
+    exceeds PostgREST's row cap.
+    """
+    sb = sb or get_supabase()
+    min_n = cfg_int("alloc_promotion_min_scored", 30)
+    since = (today_ist() - timedelta(days=90)).isoformat()
+
+    rows, off = [], 0
+    while True:
+        page = (sb.table("allocation_decisions")
+                  .select("verdict,outcome_r")
+                  .in_("verdict", ["TAKE", "DECLINE"])
+                  .not_.is_("outcome_r", "null")
+                  .gte("trade_date", since)
+                  .order("id")
+                  .range(off, off + PAGE - 1).execute().data or [])
+        rows += page
+        if len(page) < PAGE:
+            break
+        off += PAGE
+
+    taken    = [float(r["outcome_r"]) for r in rows if r["verdict"] == "TAKE"]
+    declined = [float(r["outcome_r"]) for r in rows if r["verdict"] == "DECLINE"]
+    if len(taken) < min_n or len(declined) < min_n:
+        logger.info(f"  allocator promotion: {len(taken)} taken / {len(declined)} "
+                    f"declined scored, need {min_n} of each")
+        return False
+    return sum(taken) / len(taken) > sum(declined) / len(declined)
 
 
 def status(sb) -> None:

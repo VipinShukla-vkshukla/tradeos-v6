@@ -131,27 +131,9 @@ class EngineKellySizingAgent(EngineAgentBase):
         }
     
     def _check_allocator_beats_greedy(self) -> bool:
-        """Check if allocator is beating greedy baseline."""
-        try:
-            sb = get_supabase()
-            # Compare allocator vs greedy on last 90 days
-            since = (datetime.now() - timedelta(days=90)).isoformat()
-            rows = sb.table("allocation_decisions").select(
-                "verdict, edge, greedy_edge"
-            ).gte("decided_at", since).execute().data or []
-            
-            if not rows:
-                return False
-            
-            allocator_edges = [r["edge"] for r in rows if r.get("verdict") == "TAKE" and r.get("edge") is not None]
-            greedy_edges = [r["greedy_edge"] for r in rows if r.get("greedy_edge") is not None]
-            
-            if not allocator_edges or not greedy_edges:
-                return False
-            
-            return float(np.mean(allocator_edges)) > float(np.mean(greedy_edges))
-        except Exception:
-            return False
+        """Did taking beat declining? One implementation, in allocation.outcomes."""
+        from allocation.outcomes import allocator_beats_greedy
+        return allocator_beats_greedy()
     
     def _load_engine_priors(self) -> Dict[str, Dict]:
         """Load per-engine priors with win prob, payoff ratio, sample size."""

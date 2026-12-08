@@ -145,7 +145,6 @@ ENGINE_REGIME_MAP = {
     
     # Intraday-specific
     "SQUEEZE":  {"TRENDING": 1.1, "RISK_ON": 1.0, "NEUTRAL": 1.0, "RECOVERING": 0.8, "RISK_OFF": 0.3},
-    "VWR":      {"TRENDING": 0.6, "RISK_ON": 0.7, "NEUTRAL": 1.4, "RECOVERING": 1.2, "RISK_OFF": 0.2},
 }
 
 # Default regime weight for engines not explicitly mapped

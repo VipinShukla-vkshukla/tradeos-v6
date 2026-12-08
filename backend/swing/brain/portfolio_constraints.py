@@ -16,7 +16,7 @@ import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from collections import defaultdict
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))

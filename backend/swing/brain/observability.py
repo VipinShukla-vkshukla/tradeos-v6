@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from loguru import logger
 from config import get_supabase, cfg, cfg_bool, today_ist, IST
-from swing.signals.engine_registry import load_intelligence
+from swing.signals.engine_registry import load_intelligence, save_intelligence
 
 # ════════════════════════════════════════════════════════════════════════════════
 # DATA STRUCTURES

@@ -297,67 +297,41 @@ def evaluate_proposal(proposal: EngineProposal, intelligence: dict) -> Coordinat
         )
 
 
-def run_continuous_agents(intelligence: dict) -> dict:
+def apply_decision(decision: CoordinatorDecision, intelligence: dict) -> bool:
     """
-    Run all continuous agents and collect their updates.
-    Returns dict of agent results.
+    Write one APPROVED proposal into the in-memory intelligence dict.
+
+    Called from the gate loop and persisted afterwards by Phase 6
+    (`save_intelligence`). The parameter entries keep their existing shape
+    (`{"value": ..., "bounds": ...}`) so bounds set by the registry survive an
+    optimization, and every touched key is recorded on the decision as a
+    rollback value before it changes.
+
+    Returns False rather than raising: one malformed proposal must not abort a
+    coordinator cycle that has already applied others.
     """
-    results = {}
-
-    # Initialize agents
-    agents = {
-        # Phase 4 continuous agents
-        "exit_agent": EngineExitAgent(),
-        "entry_agent": EngineEntryAgent(),
-        "param_adapter": EngineParamAdapter(),
-        "regime_embedding": EngineRegimeEmbeddingAgent(),
-        "risk_budget": EngineRiskBudgetAgent(),
-        "drift_sentinel": EngineDriftSentinel(),
-        "data_quality": EngineDataQualityAgent(),
-        "portfolio_constraints": EnginePortfolioConstraintsAgent(),
-        # Phase 4.5 (new in this cycle)
-        "global_macro": EngineGlobalMacroAgent(),
-        "discovery": EngineDiscoveryAgent(),
-        "news_sentiment": EngineNewsSentimentAgent(),
-        # Phase 5 Readiness (§4) - implementable now
-        "fixed_cost_amortization": EngineFixedCostAmortizationAgent(),
-        "execution_shortfall": EngineExecutionShortfallAgent(),
-        "expiry_calendar": EngineExpiryCalendarAgent(),
-        # Phase 5 Core (dormant until preconditions met)
-        "kelly_sizing": EngineKellySizingAgent(),
-        "capital_recycling": EngineCapitalRecyclingAgent(),
-    }
-
-    agent_results = {}
-
-    for name, agent in agents.items():
-        if not cfg_bool(f"{agent.AGENT_NAME}_enabled", True):
-            logger.debug(f"{agent.AGENT_NAME}: disabled via config")
-            continue
-
-        try:
-            result = agent.run_once()
-            agent_results[name] = result
-
-            # Log agent update if it produced changes
-            if result.get("status") == "success" and result.get("details"):
-                for engine, details in result.get("details", {}).items():
-                    log_agent_update(
-                        agent_name=name,
-                        engine=engine,
-                        action="UPDATE",
-                        changes=details,
-                        details=details,
-                    )
-
-        except Exception as e:
-            logger.error(f"{agent.AGENT_NAME} failed: {e}")
-            agent_results[name] = {"status": "error", "error": str(e)}
-
-    return agent_results
-
-
-    return agent_results
+    prop = decision.proposal
+    try:
+        engine = prop.engine
+        eng = intelligence.setdefault("engines", {}).setdefault(engine, {})
+        section = eng.setdefault("entry_params", {})
+        rollback: dict = {}
+        for key, new_val in (prop.new_params or {}).items():
+            current = section.get(key)
+            if isinstance(current, dict):
+                rollback[key] = current.get("value")
+                current["value"] = new_val
+            else:
+                rollback[key] = current
+                section[key] = {"value": new_val}
+        decision.rollback_value = rollback
+        eng["last_optimized_at"] = datetime.now(IST).isoformat()
+        logger.info(f"  applied {len(rollback)} param(s) to {engine}: "
+                    f"{', '.join(sorted(rollback))}")
+        return True
+    except Exception as e:
+        logger.error(f"apply_decision failed for {getattr(prop, 'engine', '?')}: {e}")
+        return False
 
 
 def _check_phase5_preconditions(intelligence: dict) -> dict:
@@ -419,37 +393,16 @@ def _check_phase5_preconditions(intelligence: dict) -> dict:
 
 
 def _check_allocator_beats_greedy() -> bool:
-    """Check if allocator is beating greedy baseline over last quarter."""
-    try:
-        sb = get_supabase()
-        since = (datetime.now() - timedelta(days=90)).isoformat()
-        
-        def safe_query(query, default=None):
-            try:
-                return query.execute().data or default
-            except Exception as e:
-                logger.warning(f"Allocator greedy check query failed: {e}")
-                return default
-        
-        rows = safe_query(
-            sb.table("allocation_decisions").select(
-                "verdict, edge, greedy_edge"
-            ).gte("decided_at", since),
-            default=[]
-        )
-        
-        if not rows:
-            return False
-        
-        allocator_edges = [r["edge"] for r in rows if r.get("verdict") == "TAKE" and r.get("edge") is not None]
-        greedy_edges = [r["greedy_edge"] for r in rows if r.get("greedy_edge") is not None]
-        
-        if not allocator_edges or not greedy_edges:
-            return False
-        
-        return float(np.mean(allocator_edges)) > float(np.mean(greedy_edges))
-    except Exception:
-        return False
+    """
+    Did taking beat declining? Delegates to allocation.outcomes so the
+    coordinator and the Kelly agent cannot disagree about the answer.
+
+    Replaces a check that selected a `greedy_edge` column no migration ever
+    created and no code ever wrote: the query failed, the failure was
+    swallowed, and the answer was False forever.
+    """
+    from allocation.outcomes import allocator_beats_greedy
+    return allocator_beats_greedy()
 
 
 def run_coordinator_cycle(run_optimization: bool = None) -> dict:
@@ -550,6 +503,25 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
     summary = {"total_net_r_improvement": 0, "optimized": 0, "gates_passed": 0, "avg_confidence": 0}
 
     # ── PHASE 4: Run weekly optimization (only on optimization day) ────────────
+    #
+    # WIRED 08-Dec-2026. `run_weekly_optimization` was imported at the top of
+    # this module and never called: Phase 4 was a comment, `proposals` stayed
+    # `{}`, and the 11 gates below evaluated an empty set every week. A gate
+    # that never receives a proposal reports success without testing anything.
+    # Wrapped so an optimization failure is one logged line and an empty
+    # proposal set, never an aborted coordinator cycle.
+    if run_optimization:
+        logger.info("Phase 4: Running weekly engine optimization...")
+        try:
+            _opt = run_weekly_optimization()
+            proposals = (_opt or {}).get("proposals", {}) or {}
+            summary = (_opt or {}).get("summary", summary) or summary
+            logger.info(f"Phase 4: {len(proposals)} proposal(s) from the optimizer")
+        except Exception as e:
+            logger.error(f"Phase 4: weekly optimization failed ({e}) — no proposals this cycle")
+            proposals = {}
+    else:
+        logger.info("Phase 4: not an optimization day — no new proposals")
 
     # ── PHASE 5: Evaluate proposals with 11 validation gates ──────────────────
     logger.info("Phase 5: Evaluating proposals with 11 validation gates...")

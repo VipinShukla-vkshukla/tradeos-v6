@@ -42,10 +42,11 @@ from allocation import policies as P
 from allocation import scoring as S
 from allocation.scoring import Prior
 from allocation.proposal import Proposal
+from allocation.arbiter import Arbiter, PortfolioTruth
+from allocation.agents import agent_for
 from allocation.policies import (
-    get_dynamic_slots, get_engine_group_slots, cross_book_optimize,
-    get_cross_book_capital_allocation, _build_correlation_cache,
-    _engine_correlation_penalty
+    get_dynamic_slots, get_engine_group_slots,
+    _build_correlation_cache, _engine_correlation_penalty
 )
 from ml.edge_predictor import (
     predict_edge_for_engine, train_edge_models, get_predictor,
@@ -54,6 +55,29 @@ from ml.edge_predictor import (
 from ml.feature_store import record_proposal_features
 
 TAKE, DEFER, DECLINE = P.TAKE, P.DEFER, P.DECLINE
+
+
+def _deployable_capital() -> float:
+    """
+    The REAL rupees the two books may deploy together.
+
+    Swing's sleeve is real capital always. Intraday's sleeve is real only when
+    that book is LIVE — while it is PAPER, `capital_for("INTRADAY")` is a
+    simulation budget that must not widen the sector cap the real book is
+    measured against (config.capital_for() documents the same conditional).
+
+    This is deliberately NOT `TOTAL_CAPITAL` and deliberately NOT the plain sum
+    of both sleeves: in PAPER the sum exceeds the account, in LIVE it equals it.
+    Today both readings coincide with TOTAL_CAPITAL, so this changes no
+    effective limit; it stops the joint check from disagreeing with the
+    per-entry check on the day intraday goes live or swing_capital is set
+    explicitly.
+    """
+    try:
+        return PortfolioTruth.read().deployable
+    except Exception:
+        from config import TOTAL_CAPITAL
+        return TOTAL_CAPITAL
 
 
 def _hold_days_for_proposal(framework: str, source: str, book_days: float, book_n: int,
@@ -86,6 +110,11 @@ class Allocator:
         # categorical findings only. See refresh_priority_criteria().
         self._priority_criteria: dict | None = None
         self._hold_days: dict[str, tuple[float, int]] = {}
+        # ENGINE_INTELLIGENCE_v2 snapshot, refreshed on the slow timer alongside
+        # the priors. select() reads news sentiment and the entry bandit from it;
+        # before this existed both reads referenced an undefined `intelligence`
+        # and raised NameError on the first scored proposal.
+        self._intelligence: dict = {}
         # SWING ONLY — see allocation/swing_hold_days.py. Empty dict means
         # "nothing measured yet", and select()'s lookup already falls back to
         # the book-pooled self._hold_days["SWING"] whenever a family is
@@ -110,6 +139,8 @@ class Allocator:
         # this cycle's collapse decision arrived. Applied on the same 300s
         # timer flush() already uses — never inside the 15s cycle.
         self._pending_updates: dict[int, dict] = {}
+        # The day _collapse_state was last pruned for. See _write_or_collapse().
+        self._collapse_day: str | None = None
         
         # Correlation cache for cross-engine correlation penalties
         self._corr_cache: dict[str, dict[str, float]] = {}
@@ -137,6 +168,16 @@ class Allocator:
                                f"({e}) — using the book-pooled figure for every family")
         except Exception as e:
             logger.warning(f"  allocator: prior refresh failed ({e}) — keeping previous")
+
+        # The engine-intelligence snapshot select() reads for news sentiment and
+        # the entry bandit. Refreshed here, on the same slow timer as the priors,
+        # and in its own try: a broken intelligence read must not cost this
+        # cycle's priors.
+        try:
+            from swing.signals.engine_registry import load_intelligence
+            self._intelligence = load_intelligence() or {}
+        except Exception as e:
+            logger.warning(f"  allocator: intelligence refresh failed ({e}) — keeping previous")
 
     # ── DAILY PRIOR REFRESH FROM CLOSED POSITIONS ───────────────────────────
     def refresh_priors_daily(self, trade_date: str | None = None) -> dict:
@@ -359,7 +400,8 @@ class Allocator:
         Refresh cross-engine correlation cache on the slow timer.
         Called periodically (e.g., every 5 minutes) to update correlation penalties.
         """
-        if self._corr_cache_regime == regime and self._corr_cache:
+        if (getattr(self, "_corr_cache_regime", None) == regime
+                and getattr(self, "_corr_cache", None)):
             return  # Already cached for this regime
         
         try:
@@ -375,7 +417,7 @@ class Allocator:
         Trains models for engines with sufficient labeled data.
         Fail-open: if training fails, existing empirical priors are used unchanged.
         """
-        if self._ml_models_refreshed and not force:
+        if getattr(self, "_ml_models_refreshed", False) and not force:
             return
         
         try:
@@ -402,11 +444,11 @@ class Allocator:
             return 0.0, 0.0
         
         # Lazy-init predictor
-        if self._ml_predictor is None:
+        if getattr(self, "_ml_predictor", None) is None:
             self._ml_predictor = get_predictor(self.sb)
         
         # Ensure models are trained
-        if not self._ml_models_refreshed:
+        if not getattr(self, "_ml_models_refreshed", False):
             self.refresh_ml_models()
         
         result = self._ml_predictor.predict_edge(engine, features)
@@ -677,6 +719,10 @@ class Allocator:
             return []
         shared_bucket = H.regime_bucket(regime)
         swing_bucket = H.regime_bucket(swing_regime) if swing_regime else shared_bucket
+        # Read ONCE per cycle from the slow-timer cache refreshed in
+        # refresh_priors(). getattr, not direct access, because tests build an
+        # Allocator via __new__ and set only the attributes their scenario needs.
+        intel = getattr(self, "_intelligence", None) or {}
         out: list[dict] = []
 
         # ── ENHANCEMENT 3: DYNAMIC SLOT ALLOCATION ──────────────────────────
@@ -696,8 +742,10 @@ class Allocator:
                 group_slots[fw] = get_engine_group_slots(fw, fw_regime, slots_by_framework.get(fw, slots_left))
             logger.debug(f"  allocator: group slots = {group_slots}")
 
-        # Ensure correlation cache is fresh for current regime
-        if not self._corr_cache or self._corr_cache_regime != regime:
+        # Ensure correlation cache is fresh for current regime. getattr for the
+        # same __new__-constructed-instance reason as _hurdle_populations below.
+        if (not getattr(self, "_corr_cache", None)
+                or getattr(self, "_corr_cache_regime", None) != regime):
             self.refresh_correlation_cache(regime)
 
         # ── ENHANCEMENT 4: REFRESH ML MODELS ──────────────────────────────
@@ -712,12 +760,11 @@ class Allocator:
             book = [p for p in proposals if p.framework == fw]
             if not book:
                 continue
-            bucket = swing_bucket if fw == "SWING" else shared_bucket
+            agent = agent_for(fw)
+            bucket = agent.bucket(shared_bucket, swing_bucket)
             fw_slots = (slots_by_framework or {}).get(fw, slots_left)
             fw_max   = (max_slots_by_framework or {}).get(fw)
-            fw_minutes_left = (swing_minutes_left if
-                               (fw == "SWING" and swing_minutes_left is not None)
-                               else minutes_left)
+            fw_minutes_left = agent.minutes_left(minutes_left, swing_minutes_left)
             # getattr, not self._hurdle_populations directly — same reason
             # allocator_permits() reads self._verdicts that way.
             # Allocator.__new__(Allocator) (test_engine_fairness_and_bands.py,
@@ -840,12 +887,16 @@ class Allocator:
                         sc["ml_usable"] = False
                 
                 # ── NEWS SENTIMENT CONVICTION MULTIPLIER ───────────────────────
-                # Apply news sentiment as edge multiplier before policy
+                # Apply news sentiment as edge multiplier before policy.
+                # Reads the slow-timer snapshot, and Proposal is a dataclass:
+                # symbol is an attribute, sector lives in meta. The previous
+                # version read an undefined `intelligence` and called p.get(),
+                # so it raised before it could ever apply a multiplier.
                 if sc.get("edge") is not None:
-                    news = intelligence.get("meta", {}).get("news_sentiment", {})
+                    news = intel.get("meta", {}).get("news_sentiment", {})
                     if news and cfg_bool("news_sentiment_conviction_enabled", True):
-                        sector = p.get("sector")
-                        symbol = p.get("symbol")
+                        sector = (p.meta or {}).get("sector")
+                        symbol = p.symbol
                         sector_score = news.get("sector", {}).get(sector, {}).get("score", 0) if sector else 0
                         symbol_score = news.get("symbol", {}).get(symbol, {}).get("score", 0) if symbol else 0
                         # Combine sector + symbol, cap at ±1.0
@@ -858,35 +909,30 @@ class Allocator:
                         logger.debug(f"  allocator: news sentiment for {symbol} ({sector}): mult={sentiment_mult:.3f}")
 
                 # ── ENTRY AGENT p_trigger THRESHOLD ────────────────────────────
-                # Apply bandit-recommended p_trigger as minimum conviction floor
+                # Apply bandit-recommended p_trigger as minimum conviction floor.
+                # Only when the proposal actually carries a conviction in meta:
+                # Proposal has no conviction field, and treating "absent" as 0
+                # would reject every proposal the moment a bandit threshold was
+                # written. Absent means "cannot judge", not "no conviction".
                 if sc.get("edge") is not None:
-                    bandit = intelligence.get("engines", {}).get(p.source, {}).get("entry_bandit", {})
+                    bandit = intel.get("engines", {}).get(p.source, {}).get("entry_bandit", {})
                     if bandit and cfg_bool("entry_bandit_p_trigger_enabled", True):
                         p_trigger = bandit.get("p_trigger_threshold")
-                        if p_trigger and p.get("conviction", 0) < p_trigger:
+                        conviction = (p.meta or {}).get("conviction")
+                        if p_trigger and conviction is not None and conviction < p_trigger:
                             # Below bandit threshold — decline
                             sc["edge"] = None
                             sc["entry_bandit_rejected"] = True
                             sc["p_trigger_required"] = p_trigger
-                            logger.debug(f"  allocator: entry bandit rejected {p.symbol} (conviction {p.get('conviction',0):.2f} < {p_trigger:.2f})")
+                            logger.debug(f"  allocator: entry bandit rejected {p.symbol} (conviction {conviction:.2f} < {p_trigger:.2f})")
 
                 scored.append({"proposal": p, "symbol": p.symbol, **sc,
                                "hold_days_n": p_n})
 
-            policy = P.swing_assignment if fw == "SWING" else P.intraday_stopping
-            # getattr, not self._priority_criteria directly — several tests
-            # in this codebase build an Allocator via `Allocator.__new__
-            # (Allocator)` and set only the attributes their scenario
-            # needs, bypassing __init__ entirely (see
-            # test_engine_fairness_and_bands.py). A missing attribute
-            # there must read as "no criteria yet", the same fail-open
-            # shape self._priors already has via `if self._priors is None`.
-            verdicts = (policy(scored, bar, fw_slots, field,
-                               bar_before_floor=inputs.get("bar_before_floor"))
-                        if fw == "SWING"
-                        else policy(scored, bar, fw_slots,
-                                    inputs.get("bar_before_floor"),
-                                    getattr(self, "_priority_criteria", None)))
+            verdicts = agent.policy(
+                scored, bar, fw_slots, field,
+                inputs.get("bar_before_floor"),
+                getattr(self, "_priority_criteria", None))
             label_bar = inputs.get("label_bar")
             for v in verdicts:
                 v["hurdle"] = (None if bar in (float("inf"), float("-inf"))
@@ -917,21 +963,15 @@ class Allocator:
                 intraday_verdicts = verdicts
 
         # ── ENHANCEMENT 5: CROSS-BOOK OPTIMIZATION ──────────────────────────
-        if cfg_bool("alloc_cross_book_optimization", True) and (swing_verdicts or intraday_verdicts):
-            from config import TOTAL_CAPITAL
-            swing_cap = cfg_float("swing_capital", TOTAL_CAPITAL * 0.6)
-            intraday_cap = cfg_float("intraday_capital", TOTAL_CAPITAL * 0.4)
-            swing_verdicts, intraday_verdicts = cross_book_optimize(
-                swing_verdicts, intraday_verdicts,
-                swing_cap, intraday_cap,
-                open_positions or [],
-                field,
-                regime,
-                swing_regime or regime
-            )
-
-        out = swing_verdicts + intraday_verdicts
-        out = self._basket_recheck(out, open_positions or [])
+        # PortfolioTruth carries the real sleeves (a PAPER intraday book is 0)
+        # and the Arbiter owns the joint checks. _basket_recheck stays a method
+        # on this class so existing callers and tests keep binding to it.
+        truth = PortfolioTruth.read(open_positions)
+        out = Arbiter().settle(
+            swing_verdicts, intraday_verdicts, truth=truth,
+            field=field, regime=regime, swing_regime=swing_regime,
+            basket_check=self._basket_recheck,
+        )
         self._age_deferrals(out)
         for v in out:
             self._write_or_collapse(v)
@@ -959,8 +999,7 @@ class Allocator:
             return verdicts
 
         cap = cfg_float("portfolio_sector_cap_pct", 35.0)
-        from config import TOTAL_CAPITAL
-        cap_value = TOTAL_CAPITAL * cap / 100.0
+        cap_value = _deployable_capital() * cap / 100.0
 
         by_sector: dict[str, float] = {}
         for pos in open_positions:
@@ -1064,36 +1103,63 @@ class Allocator:
             return
 
         now = datetime.now(IST)
+        self._prune_collapse_state(now)
         key = (p.symbol, p.framework, p.product, now.date().isoformat())
-        edge = v.get("edge")
-        regime_bucket = v.get("regime_bucket")
-        verdict = v.get("verdict")
+        row = self._record(v)
+        if self._collapse_or_anchor(
+                key, verdict=v.get("verdict"), regime_bucket=v.get("regime_bucket"),
+                edge=v.get("edge"), row=row, now=now,
+                edge_threshold=cfg_float("alloc_write_collapse_edge_threshold", 0.03),
+                heartbeat_s=cfg_int("alloc_write_collapse_heartbeat_s", 1800)):
+            self._buffer.append(row)
 
+    def _prune_collapse_state(self, now: datetime) -> None:
+        """
+        Day-scoped state must not outlive its day.
+
+        Keys embed the date, so a stale entry can never match again, but it also
+        never leaves: a daemon kept alive across a rollover would grow this dict
+        forever. Prune once per day, not per call.
+        """
+        today_key = now.date().isoformat()
+        if getattr(self, "_collapse_day", None) == today_key:
+            return
+        self._collapse_state = {k: s for k, s in self._collapse_state.items()
+                                if k[3] == today_key}
+        self._pending_updates = {
+            rid: upd for rid, upd in self._pending_updates.items()
+            if any(s.get("row_id") == rid for s in self._collapse_state.values())
+        }
+        self._collapse_day = today_key
+
+    def _collapse_or_anchor(self, key: tuple, *, verdict, regime_bucket, edge,
+                            row: dict, now: datetime,
+                            edge_threshold: float, heartbeat_s: float) -> bool:
+        """
+        Shared bookkeeping for real verdicts and BAR snapshots.
+
+        Returns True when `row` is a NEW anchor and the caller must append it.
+        Returns False when this observation is folded into the anchor's
+        repeat_count, in which case the DB write is routed to wherever the
+        anchor physically lives: the buffered dict itself, or a queued UPDATE
+        by id for one already flushed.
+        """
         state = self._collapse_state.get(key)
-        edge_threshold = cfg_float("alloc_write_collapse_edge_threshold", 0.03)
-        heartbeat_s = cfg_int("alloc_write_collapse_heartbeat_s", 1800)
-
-        keep = self.is_material_change(state, verdict=verdict, regime_bucket=regime_bucket,
-                                        edge=edge, now=now, edge_threshold=edge_threshold,
-                                        heartbeat_s=heartbeat_s)
-
-        if keep:
-            row = self._record(v)
+        if self.is_material_change(state, verdict=verdict,
+                                   regime_bucket=regime_bucket, edge=edge,
+                                   now=now, edge_threshold=edge_threshold,
+                                   heartbeat_s=heartbeat_s):
             self._collapse_state[key] = {
                 "verdict": verdict, "regime_bucket": regime_bucket, "edge": edge,
                 "first_decided_at": now, "row_ref": row, "row_id": None,
             }
-            self._buffer.append(row)
-            return
+            return True
 
-        # Collapse: this cycle's observation contributes nothing new. Update
-        # the anchor's edge/timestamp/repeat_count in place, and route the
-        # DB write to wherever the anchor physically lives right now.
         state["edge"] = edge
         state["repeat_count"] = state.get("repeat_count", 1) + 1
         if state["row_ref"] is not None:
-            # Still sitting in self._buffer, unflushed — mutate the same
-            # dict object flush() will insert; no separate write needed.
+            # Still sitting in self._buffer, unflushed — mutate the same dict
+            # object flush() will insert; no separate write needed.
             state["row_ref"]["repeat_count"] = state["repeat_count"]
             state["row_ref"]["edge"] = edge
             state["row_ref"]["decided_at"] = now.isoformat()
@@ -1105,6 +1171,7 @@ class Allocator:
                 "edge": edge,
                 "decided_at": now.isoformat(),
             }
+        return False
 
     # ── recording ──────────────────────────────────────────────────────────
     def _record(self, v: dict) -> dict:
@@ -1277,10 +1344,11 @@ class Allocator:
             if bar in (float("inf"), float("-inf")):
                 return None
             bar = round(bar, 5)
+            now = datetime.now(IST)
             row = {
-                "decided_at": datetime.now(IST).isoformat(),
+                "decided_at": now.isoformat(),
                 "repeat_count": 1,
-                "first_decided_at": datetime.now(IST).isoformat(),
+                "first_decided_at": now.isoformat(),
                 "symbol": f"BAR_{framework}",
                 "framework": framework,
                 "product": "BAR",
@@ -1308,7 +1376,21 @@ class Allocator:
                 "shadow": True,
                 "meta": None,
             }
-            self._buffer.append(row)
+            # BAR rows are snapshots, not decisions: entry/stop/target are all
+            # 0, so nothing can ever resolve them and every row ever written
+            # was permanent. They were appended in full on every 15s cycle for
+            # both books. Same anchor/repeat_count bookkeeping as a real
+            # verdict, applied unconditionally -- the row carries no decision
+            # content, so only the latest value is worth keeping.
+            self._prune_collapse_state(now)
+            key = (row["symbol"], row["framework"], row["product"],
+                   now.date().isoformat())
+            if self._collapse_or_anchor(
+                    key, verdict=row["verdict"],
+                    regime_bucket=row["regime_bucket"], edge=None, row=row,
+                    now=now, edge_threshold=0.0,
+                    heartbeat_s=cfg_int("alloc_write_collapse_heartbeat_s", 1800)):
+                self._buffer.append(row)
             return bar
         except Exception as e:
             logger.debug(f"  allocator: record_bar failed for {framework}: {e}")

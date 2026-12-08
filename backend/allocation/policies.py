@@ -648,9 +648,13 @@ def cross_book_optimize(swing_verdicts: list[dict], intraday_verdicts: list[dict
     """
     from config import cfg_float, TOTAL_CAPITAL
     
-    # Shared constraints
+    # Shared constraints, measured against the capital the two books may
+    # actually deploy together. The caller passes REAL sleeves (a PAPER
+    # intraday book is passed as 0), so this agrees with the per-entry check
+    # instead of measuring the same sector against a different pool.
     sector_cap_pct = cfg_float("portfolio_sector_cap_pct", 35.0)
-    sector_cap_value = TOTAL_CAPITAL * sector_cap_pct / 100.0
+    joint_capital = (float(swing_capital or 0) + float(intraday_capital or 0)) or TOTAL_CAPITAL
+    sector_cap_value = joint_capital * sector_cap_pct / 100.0
     
     # Calculate current sector exposure from open positions
     sector_exposure = {}
