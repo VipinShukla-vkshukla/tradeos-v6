@@ -28,6 +28,30 @@ export function DevelopmentBanner({ message }: { message: string }) {
   );
 }
 
+const SWING_REGIMES: RegimeState[] = ['TRENDING', 'RISK ON', 'NEUTRAL', 'RECOVERING', 'RISK OFF'];
+
+function istDatePart(d: Date): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+function isTodayIST(iso: string | null | undefined): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  return !Number.isNaN(d.getTime()) && istDatePart(d) === istDatePart(new Date());
+}
+
+function normalizeSwingRegime(raw: unknown): RegimeState | null {
+  if (typeof raw !== 'string') return null;
+  const normalised = raw.trim().toUpperCase().replace(/_/g, ' ');
+  return SWING_REGIMES.includes(normalised as RegimeState)
+    ? (normalised as RegimeState)
+    : null;
+}
+
 export default function Dashboard() {
   const [regime, setRegime] = useState<RegimeState>('NEUTRAL');
   const [aiStatus, setAiStatus] = useState<'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE' | 'DISABLED'>('AVAILABLE');
@@ -39,25 +63,33 @@ export default function Dashboard() {
   const { intradayRegime, intradayLive } = useIntradayRegime();
 
   // Swing regime is mirrored live to system_config['swing_market_regime'] by
-  // the daemon (same pattern as intraday_market_regime). Poll that first so
-  // the badge reflects live intraday market conditions, falling back to the
-  // EOD market_regime table when the daemon hasn't written a live value yet.
+  // the daemon (same pattern as intraday_market_regime). Use that mirror
+  // FIRST so the badge reflects live intraday market conditions — but only
+  // when it was written today (IST) and the daemon is live (the hook's
+  // intradayLive, i.e. heartbeat <20min old). Yesterday's leftover mirror, or
+  // any mirror after the close, must not masquerade as the live value: fall
+  // back to the EOD market_regime table (computed_regime, else regime). The
+  // effect re-runs when intradayLive flips, so the post-close flip back to
+  // EOD happens immediately rather than at some later poll.
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     let cancelled = false;
 
     const check = async () => {
       try {
+        if (intradayLive) {
+          const { data } = await queries.getSystemConfig(['swing_market_regime']);
+          const row = data?.find((r) => r.key === 'swing_market_regime');
+          const liveRegime = normalizeSwingRegime(row?.value);
+          if (!cancelled && liveRegime && isTodayIST(row?.updated_at)) {
+            setRegime(liveRegime);
+            return;
+          }
+        }
         const { data: regimeData } = await queries.getMarketRegime();
         if (!cancelled && regimeData?.[0]) {
-          setRegime((regimeData[0].computed_regime ?? regimeData[0].regime) as RegimeState);
-          return;
-        }
-        // Fallback to system_config mirror when market_regime table is empty.
-        const { data } = await queries.getSystemConfig(['swing_market_regime']);
-        const row = data?.find((r) => r.key === 'swing_market_regime');
-        if (!cancelled && row?.value) {
-          setRegime(row.value as RegimeState);
+          const eodRegime = regimeData[0].computed_regime ?? regimeData[0].regime;
+          if (eodRegime) setRegime(eodRegime as RegimeState);
         }
       } catch {
         // swallow — next poll will retry
@@ -67,7 +99,7 @@ export default function Dashboard() {
     void check();
     const t = setInterval(() => void check(), 60_000);
     return () => { cancelled = true; clearInterval(t); };
-  }, []);
+  }, [intradayLive]);
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return;

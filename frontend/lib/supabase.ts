@@ -1056,7 +1056,10 @@ export const queries = {
    */
   getSystemConfig: (keys?: string[]) =>
     queryTable<ConfigEntry>('system_config', {
-      select: keys ? 'key,value' : undefined,
+      // updated_at rides along on keyed reads: the swing-regime mirror's
+      // freshness check (page.tsx) dates the row by it. Still narrow — only
+      // the requested keys, three columns instead of one.
+      select: keys ? 'key,value,updated_at' : undefined,
       filter: keys ? { key: keys } : undefined,
       order: { column: 'key', ascending: true },
     }),

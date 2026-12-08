@@ -304,8 +304,10 @@ def main(once: bool = False, dry: bool = False) -> None:
         swing_block_sizing_override = sz[0]["value"] if sz else None
         # Read current regime/VIX/FII. Regime/VIX come from market_regime;
         # FII comes from fii_dii_flow (not market_regime.fii_flag).
-        regime_rows = sb.table("market_regime").select("regime,india_vix").order("date", desc=True).limit(1).execute().data or []
-        regime_label = (regime_rows[0].get("regime") or "NEUTRAL") if regime_rows else "NEUTRAL"
+        # compute_regime writes computed_regime (shadow) or regime (full) —
+        # prefer computed_regime, same as load_live_exit_context/engine load.
+        regime_rows = sb.table("market_regime").select("regime,computed_regime,india_vix").order("date", desc=True).limit(1).execute().data or []
+        regime_label = ((regime_rows[0].get("computed_regime") or regime_rows[0].get("regime")) if regime_rows else None) or "NEUTRAL"
         vix_value = regime_rows[0].get("india_vix") if regime_rows else None
         # If latest market_regime row has null VIX, use latest non-null VIX.
         if vix_value is None:
@@ -683,26 +685,34 @@ def main(once: bool = False, dry: bool = False) -> None:
                         }
                         fresh_swing_regime = intraday_to_swing.get(
                             str(live_intraday_regime).upper())
-                        cached_swing_regime = (
-                            (engine._policy or {}).get("_current_regime") or "NEUTRAL")
-                        if fresh_swing_regime and fresh_swing_regime != cached_swing_regime:
-                            engine._policy["_current_regime"] = fresh_swing_regime
-                            logger.info(
-                                f"  swing regime refreshed intraday — "
-                                f"{cached_swing_regime} -> {fresh_swing_regime} "
-                                f"(live market context: {live_intraday_regime})")
-                            # Mirror live swing regime to Supabase so the
-                            # dashboard badge reflects the live value, not the
-                            # EOD cache — same pattern as
-                            # intraday_market_regime for the intraday badge.
+                        if fresh_swing_regime:
+                            cached_swing_regime = (
+                                (engine._policy or {}).get("_current_regime") or "NEUTRAL")
+                            if fresh_swing_regime != cached_swing_regime:
+                                engine._policy["_current_regime"] = fresh_swing_regime
+                                logger.info(
+                                    f"  swing regime refreshed intraday — "
+                                    f"{cached_swing_regime} -> {fresh_swing_regime} "
+                                    f"(live market context: {live_intraday_regime})")
+                            # Mirror live swing regime to Supabase every slow
+                            # cycle, not only on change — the dashboard dates
+                            # the mirror by updated_at, and a change-only write
+                            # left no row at all on days when the EOD regime
+                            # already equalled the live one at startup. Same
+                            # pattern as intraday_market_regime for the
+                            # intraday badge. A failed write is logged: the
+                            # in-memory update above still stands, but the
+                            # badge then silently stays on the EOD value.
                             try:
                                 sb.table("system_config").upsert({
                                     "key": "swing_market_regime",
                                     "value": fresh_swing_regime,
                                     "updated_at": datetime.now(IST).isoformat(),
                                 }).execute()
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                logger.warning(
+                                    f"  swing regime mirror to system_config "
+                                    f"failed — {e}")
                 except Exception as e:
                     logger.debug(f"  swing intraday regime refresh skipped: {e}")
 
