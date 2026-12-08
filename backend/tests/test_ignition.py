@@ -25,7 +25,7 @@ from __future__ import annotations
 from config import cfg_float
 from intraday.session import OPENING, PRIME, DRIFT, AFTERNOON, CLOSING
 from intraday.strategies.base import SymbolContext
-from tests import cfg_ctx
+from tests import cfg_ctx, engine_intel_ctx
 from tests._fixtures import MIDDAY, OPEN, bars as _bars
 
 
@@ -78,7 +78,7 @@ def _short_ctx(volume=80_000, avg_volume_20d=3_000_000, upper_circuit=None,
     )
 
 
-_TIGHT_LOOKBACK = {"ign_stop_lookback_bars": "3"}
+_TIGHT_LOOKBACK = {"ign_stop_lookback_bars": 3}
 
 
 # ── the happy paths ─────────────────────────────────────────────────────────
@@ -88,7 +88,7 @@ def test_fires_long_on_big_move_and_volume_with_no_circuit_data():
     ctx = _long_ctx()  # upper_circuit/lower_circuit left at their SymbolContext default (None)
     assert ctx.upper_circuit is None and ctx.lower_circuit is None, (
         "fixture must exercise the graceful-degradation path, not incidentally avoid it")
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is not None, "a genuine ignition move with no circuit data must still fire"
     assert s.direction == "LONG"
@@ -100,7 +100,7 @@ def test_fires_short_on_collapse_and_volume_with_no_circuit_data():
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _short_ctx()
     assert ctx.upper_circuit is None and ctx.lower_circuit is None
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is not None, "a genuine collapse with no circuit data must still fire"
     assert s.direction == "SHORT"
@@ -113,7 +113,7 @@ def test_fires_short_on_collapse_and_volume_with_no_circuit_data():
 def test_refuses_long_already_frozen_at_upper_circuit():
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(upper_circuit=106.05)   # 0.047% off ltp — within the 0.10% tolerance
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "nothing to buy into at a frozen upper circuit"
 
@@ -121,7 +121,7 @@ def test_refuses_long_already_frozen_at_upper_circuit():
 def test_refuses_short_already_frozen_at_lower_circuit():
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _short_ctx(lower_circuit=95.45)   # 0.052% off ltp — within tolerance
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "no bid to sell into at a frozen lower circuit"
 
@@ -134,7 +134,7 @@ def test_circuit_proximity_raises_confidence_but_never_gates_a_normal_entry():
     from intraday.strategies.ignition import IgnitionMomentum
     near = _long_ctx(upper_circuit=107.5)     # ~1.4% away — within ign_circuit_near_pct (2.0)
     far = _long_ctx()                         # no circuit data
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s_near = IgnitionMomentum().evaluate(near, PRIME)
         s_far = IgnitionMomentum().evaluate(far, PRIME)
     assert s_near is not None and s_far is not None
@@ -153,7 +153,7 @@ def test_short_refused_by_can_short_already_collapsed():
     collapsed' floor — the light self-check must still refuse it."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _short_ctx(ltp=93.5, prev_close=100.0)   # -6.5%
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "can_short()'s already-collapsed floor must refuse this short"
 
@@ -166,7 +166,7 @@ def test_volume_solid_but_not_violent_is_refused():
     breakout from the violent signature this engine exists to catch."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(volume=11_000)
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "solid-but-not-violent volume must not qualify"
 
@@ -177,7 +177,7 @@ def test_missing_volume_data_is_refused_not_passed():
     to lean on, so a missing reading is a refusal, not a shrug."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(avg_volume_20d=None)
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "missing volume data must refuse, not pass unconfirmed"
 
@@ -211,7 +211,7 @@ def test_magnitude_below_threshold_is_refused():
 def test_refuses_outside_declared_phases():
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx()
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         for phase in (OPENING, CLOSING):
             assert IgnitionMomentum().evaluate(ctx, phase) is None, (
                 f"must not fire in {phase} — the main loop cannot reach it either")
@@ -220,7 +220,7 @@ def test_refuses_outside_declared_phases():
 def test_fires_in_drift_and_afternoon_too():
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx()
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         for phase in (PRIME, DRIFT, AFTERNOON):
             assert IgnitionMomentum().evaluate(ctx, phase) is not None, (
                 f"must fire in {phase} — unlike ORB/GAP, IGN is not opening-only")
@@ -257,7 +257,7 @@ def test_active_ign_setup_can_win_best():
     every other engine disabled, its own setup must be capital-eligible."""
     from intraday.strategies.registry import evaluate_all
     ctx = _long_ctx()
-    with cfg_ctx({**_TIGHT_LOOKBACK,
+    with engine_intel_ctx(_TIGHT_LOOKBACK), cfg_ctx({
                   "intraday_engine_ign_lifecycle": "ACTIVE",
                   "intraday_engine_orb_enabled": "false",
                   "intraday_engine_gap_enabled": "false",
@@ -285,7 +285,7 @@ def test_open_hour_refuses_even_a_genuine_ignition_move():
     refused outright, not merely scored lower."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(as_of=OPEN)
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is None, "a genuine ignition move inside 09:15-10:00 must be refused"
 
@@ -295,7 +295,7 @@ def test_open_hour_gate_is_reversible_one_config_row_away():
     exactly as it did before this gate existed."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(as_of=OPEN)
-    with cfg_ctx({**_TIGHT_LOOKBACK, "ign_exclude_open_hour_enabled": "false"}):
+    with engine_intel_ctx({**_TIGHT_LOOKBACK, "ign_exclude_open_hour_enabled": False}):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is not None and s.strategy == "IGN", (
         "the switch off must restore the pre-gate behaviour exactly")
@@ -307,7 +307,7 @@ def test_mid_and_late_hours_are_unaffected_by_the_open_gate():
     every happy-path test already relies on."""
     from intraday.strategies.ignition import IgnitionMomentum
     ctx = _long_ctx(as_of=MIDDAY)
-    with cfg_ctx(_TIGHT_LOOKBACK):
+    with engine_intel_ctx(_TIGHT_LOOKBACK):
         s = IgnitionMomentum().evaluate(ctx, PRIME)
     assert s is not None and s.strategy == "IGN"
 

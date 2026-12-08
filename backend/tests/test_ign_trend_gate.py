@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from config import IST
 from intraday.session import PRIME
-from tests import cfg_ctx
+from tests import cfg_ctx, engine_param_ctx
 from tests.test_ignition import _TIGHT_LOOKBACK, _long_ctx, _short_ctx
 
 GOOD = {"ok": True, "reason": None, "as_of": "2026-09-23", "n_bars": 259,
@@ -24,7 +24,9 @@ BAD = dict(GOOD, above_st=False, adx=11.0, di_minus=31.0, prev_vol_ratio=4.2,
 
 def _fire(ctx, extra=None):
     from intraday.strategies.ignition import IgnitionMomentum
-    with cfg_ctx({**_TIGHT_LOOKBACK, **(extra or {})}):
+    # Both stores, because this feature reads gate keys from system_config and
+    # the confidence weight from ENGINE_INTELLIGENCE_v2 -- see engine_param_ctx.
+    with engine_param_ctx({**_TIGHT_LOOKBACK, **(extra or {})}):
         return IgnitionMomentum().evaluate(ctx, PRIME)
 
 

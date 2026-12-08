@@ -71,6 +71,73 @@ def cfg_ctx(values: dict | None = None):
         config._sys_config = saved
 
 
+@contextmanager
+def engine_param_ctx(values: dict, engine: str = "IGNITION"):
+    """
+    Set engine-related keys in BOTH parameter stores for one test.
+
+    The IGN feature reads some keys through `get_param()` (ENGINE_INTELLIGENCE_v2)
+    and others through `cfg_bool`/`cfg_int`/`cfg_float` (plain system_config) --
+    gate_cfg() reads the former store, the confidence weight the latter. Writing
+    both means a test states the value it means, and a later refactor that moves
+    a key from one store to the other cannot silently turn the test into a test
+    of the default.
+    """
+    as_cfg = {}
+    for k, v in values.items():
+        if isinstance(v, bool):
+            as_cfg[k] = "true" if v else "false"
+        else:
+            as_cfg[k] = str(v)
+    with engine_intel_ctx(values, engine), cfg_ctx(as_cfg):
+        yield
+
+
+@contextmanager
+def engine_intel_ctx(entry_params: dict, engine: str = "IGNITION"):
+    """
+    Override ENGINE_INTELLIGENCE_v2 for one test, then restore it.
+
+    `cfg_ctx()` writes `config._sys_config`, but engine parameters are read
+    from `engine_registry._intelligence_cache` -- a module-level cache loaded
+    once from Supabase -- so a cfg_ctx entry for an engine parameter has no
+    effect at all. A test that means to tighten `ign_stop_lookback_bars` must
+    set this cache directly, or it silently tests the default.
+    """
+    import copy
+    import swing.signals.engine_registry as R
+    saved = R._intelligence_cache
+    intel = copy.deepcopy(saved) if saved else R.build_default_engine_intelligence()
+    eng = intel.setdefault("engines", {}).setdefault(engine, {})
+    ep = eng.setdefault("entry_params", {})
+    for k, v in entry_params.items():
+        # The old cfg_ctx style passed strings; engine params are used
+        # numerically and for slicing, so coerce the same way cfg_* did:
+        # "true"/"false" -> bool, integer strings -> int, other numbers -> float.
+        if isinstance(v, str):
+            low = v.strip().lower()
+            if low in ("true", "false"):
+                v = low == "true"
+            else:
+                try:
+                    v = int(v)
+                except ValueError:
+                    try:
+                        v = float(v)
+                    except ValueError:
+                        pass
+        cur = ep.get(k)
+        if isinstance(cur, dict):
+            cur["value"] = v
+        else:
+            ep[k] = {"value": v}
+    R._intelligence_cache = intel
+    try:
+        yield
+    finally:
+        R._intelligence_cache = saved
+
+
 def approx(a: float, b: float, tol: float = 1e-12) -> bool:
     """Float equality with an explicit tolerance, so a failure names the bound."""
     return abs(a - b) <= tol

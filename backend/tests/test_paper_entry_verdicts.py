@@ -19,7 +19,11 @@ the one gap.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
 
 from tests import cfg_ctx
 
@@ -82,8 +86,27 @@ def _engine(sb=None, positions=None):
     return eng
 
 
-def _verdicts(sb) -> list[str]:
-    return [r["cost_verdict"] for r in sb.inserted]
+def _verdicts() -> list[str]:
+    """
+    Every verdict recorded this test, from the audit log the engine writes.
+
+    Blocked verdicts go to logs/intraday_setups.jsonl, NOT Supabase: since
+    Option A (10-Aug-2026) only TAKEN rows are inserted into intraday_setups.
+    Asserting on sb.inserted could therefore never see a BLOCKED_* verdict,
+    however correctly the engine recorded it.
+    """
+    p = Path("logs/intraday_setups.jsonl")
+    if not p.exists():
+        return []
+    return [json.loads(line)["cost_verdict"]
+            for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_logs(tmp_path, monkeypatch):
+    """The audit log is written to ./logs; keep each test's out of the repo."""
+    monkeypatch.chdir(tmp_path)
+    yield
 
 
 def test_auto_entry_off_is_recorded():
@@ -91,7 +114,7 @@ def test_auto_entry_off_is_recorded():
     eng = _engine(sb)
     with cfg_ctx({"intraday_auto_entry": "false"}):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_AUTO_ENTRY_OFF"]
+    assert _verdicts() == ["BLOCKED_AUTO_ENTRY_OFF"]
     assert ret is False, "a blocked entry must return False, not None"
 
 
@@ -101,7 +124,7 @@ def test_concurrency_cap_is_recorded():
     eng = _engine(sb, positions=positions)
     with cfg_ctx({"intraday_auto_entry": "true", "intraday_max_concurrent": "10"}):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_CONCURRENCY"]
+    assert _verdicts() == ["BLOCKED_CONCURRENCY"]
     assert ret is False
 
 
@@ -112,7 +135,7 @@ def test_daily_budget_is_recorded():
     with cfg_ctx({"intraday_auto_entry": "true", "intraday_max_concurrent": "50",
                   "intraday_max_new_per_day": "10"}):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_DAILY_BUDGET"]
+    assert _verdicts() == ["BLOCKED_DAILY_BUDGET"]
     assert ret is False
 
 
@@ -125,7 +148,7 @@ def test_paper_capacity_refusal_is_recorded():
          patch("execution.gates.is_paper", return_value=True), \
          patch("execution.paper_broker.capacity", return_value=(False, "book full", 0)):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_PAPER_CAPACITY"]
+    assert _verdicts() == ["BLOCKED_PAPER_CAPACITY"]
     assert ret is False
 
 
@@ -139,7 +162,7 @@ def test_already_held_race_is_recorded():
          patch("execution.gates.is_paper", return_value=True), \
          patch("execution.paper_broker.capacity", return_value=(True, "", 5)):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_ALREADY_HELD"]
+    assert _verdicts() == ["BLOCKED_ALREADY_HELD"]
     assert ret is False
 
 
@@ -157,7 +180,7 @@ def test_a_failed_fill_is_recorded():
          patch("execution.paper_broker.simulate_fill", return_value=bad_fill), \
          patch("execution.paper_broker.product_for", return_value="MIS"):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_FILL_FAILED"]
+    assert _verdicts() == ["BLOCKED_FILL_FAILED"]
     assert ret is False
 
 
@@ -181,7 +204,7 @@ def test_position_write_failure_is_recorded():
          patch("execution.paper_broker.product_for", return_value="MIS"), \
          patch("execution.paper_broker.open_position", return_value=False):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_POSITION_WRITE_FAILED"]
+    assert _verdicts() == ["BLOCKED_POSITION_WRITE_FAILED"]
     assert ret is False
 
 
@@ -205,7 +228,7 @@ def test_a_confirmed_open_returns_true():
          patch("execution.paper_broker.product_for", return_value="MIS"), \
          patch("execution.paper_broker.open_position", return_value=True):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == [], "a confirmed open must not also record a BLOCKED_* verdict"
+    assert _verdicts() == [], "a confirmed open must not also record a BLOCKED_* verdict"
     assert ret is True
 
 
@@ -223,7 +246,7 @@ def test_an_exception_is_recorded_not_only_logged():
          patch("execution.paper_broker.capacity",
                side_effect=RuntimeError("PostgREST 503")):
         ret = eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert _verdicts(sb) == ["BLOCKED_EXCEPTION"]
+    assert _verdicts() == ["BLOCKED_EXCEPTION"]
     assert ret is False
 
 
@@ -240,13 +263,13 @@ def test_the_exception_detail_lands_in_meta_not_the_verdict_column():
          patch("execution.paper_broker.capacity",
                side_effect=RuntimeError("PostgREST 503")):
         eng._maybe_open_paper(_FakeSetup(), 10, None, phase="PRIME")
-    assert sb.inserted[0]["cost_verdict"] == "BLOCKED_EXCEPTION"
-    # meta is a native dict, not a JSON string — 20-Aug-2026 fix
-    # (intraday/engine.py::_record_setup no longer json.dumps()s it before
-    # handing it to the client, which was storing a JSON string inside the
-    # jsonb column instead of a JSON object; this test's own json.loads()
-    # was written against that bug and passed BECAUSE of it).
-    meta = sb.inserted[0]["meta"]
+    row = json.loads(Path("logs/intraday_setups.jsonl")
+                     .read_text(encoding="utf-8").splitlines()[-1])
+    assert row["cost_verdict"] == "BLOCKED_EXCEPTION"
+    # meta is written as a native dict and serialised as a JSON object, so it
+    # round-trips as a dict here (the 20-Aug-2026 fix: it is no longer a JSON
+    # string nested inside the jsonb column).
+    meta = row["meta"]
     assert isinstance(meta, dict), f"meta is a {type(meta).__name__}, not a dict"
     assert "PostgREST 503" in meta.get("exception", "")
 

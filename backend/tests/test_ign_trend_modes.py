@@ -16,7 +16,7 @@ from config import IST
 from intraday import ign_trend as T
 from intraday.session import PRIME
 from intraday.trend_indicators import DailyBar, feature_panel, forming_panel
-from tests import cfg_ctx
+from tests import cfg_ctx, engine_param_ctx
 from tests.test_ignition import _TIGHT_LOOKBACK, _long_ctx, _short_ctx
 
 END = date(2026, 8, 4)          # the day before tests._fixtures' session (2026-08-05)
@@ -43,7 +43,9 @@ def _with(ctx, kind: str):
 
 def _fire(ctx, extra=None):
     from intraday.strategies.ignition import IgnitionMomentum
-    with cfg_ctx({**_TIGHT_LOOKBACK, **(extra or {})}):
+    # Both stores, because this feature reads gate keys from system_config and
+    # the confidence weight from ENGINE_INTELLIGENCE_v2 -- see engine_param_ctx.
+    with engine_param_ctx({**_TIGHT_LOOKBACK, **(extra or {})}):
         return IgnitionMomentum().evaluate(ctx, PRIME)
 
 
