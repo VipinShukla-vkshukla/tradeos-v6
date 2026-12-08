@@ -215,15 +215,27 @@ def fetch_bulk_history_yf(sb, today: str, symbols: list,
 
     sym_counts: dict = {}   # {symbol: row_count within cutoff window}
     sym_latest: dict = {}   # {symbol: most_recent_date_str}
+    sym_first: dict = {}    # {symbol: earliest_date_str}
 
-    summary_rows = sb.rpc(
-        "get_symbol_history_summary",
-        {"p_symbols": symbols, "p_cutoff": cutoff, "p_today": today}
-    ).execute().data
+    # Batch RPC calls to avoid statement timeout (Supabase default ~30-60s)
+    # Process 100 symbols per batch
+    BATCH_SIZE = 100
+    all_summary_rows = []
+    
+    for i in range(0, len(symbols), BATCH_SIZE):
+        batch = symbols[i:i + BATCH_SIZE]
+        logger.info(f"  fetch_bulk_history_yf: batch {i//BATCH_SIZE + 1}/{(len(symbols)-1)//BATCH_SIZE + 1} ({len(batch)} symbols)")
+        
+        batch_rows = sb.rpc(
+            "get_symbol_history_summary",
+            {"p_symbols": batch, "p_cutoff": cutoff, "p_today": today}
+        ).execute().data
+        
+        all_summary_rows.extend(batch_rows)
 
-    sym_counts = {r["symbol"]: r["row_count"]   for r in summary_rows if r.get("symbol")}
-    sym_latest = {r["symbol"]: r["latest_date"] for r in summary_rows if r.get("symbol")}
-    sym_first  = {r["symbol"]: r["first_date"]  for r in summary_rows if r.get("symbol")}
+    sym_counts = {r["symbol"]: r["row_count"]   for r in all_summary_rows if r.get("symbol")}
+    sym_latest = {r["symbol"]: r["latest_date"] for r in all_summary_rows if r.get("symbol")}
+    sym_first  = {r["symbol"]: r["first_date"]  for r in all_summary_rows if r.get("symbol")}
 
     # ── Step 1b: Seed today's OHLCV from chartink into cache ─────────────
     # Avoids tail-refresh calls for symbols that are already current.
@@ -246,9 +258,18 @@ def fetch_bulk_history_yf(sb, today: str, symbols: list,
             if ohlcv.get("close")
         ]
         if cache_to_db and not dry_run and seed_rows:
-            for i in range(0, len(seed_rows), 500):
+            # Deduplicate on (symbol, date) — safety against duplicate input
+            seen = set()
+            deduped_seed = []
+            for r in seed_rows:
+                key = (r["symbol"], r["date"])
+                if key not in seen:
+                    seen.add(key)
+                    deduped_seed.append(r)
+            
+            for i in range(0, len(deduped_seed), 500):
                 sb.table("price_history_yf").upsert(
-                    seed_rows[i:i + 500], on_conflict="symbol,date"
+                    deduped_seed[i:i + 500], on_conflict="symbol,date"
                 ).execute()
         # Update sym_latest in memory so classification sees latest == today.
         # Do NOT update sym_counts — counts must reflect pre-seed state
@@ -524,13 +545,25 @@ def fetch_bulk_history_yf(sb, today: str, symbols: list,
 
         # ── Step 5: Write-through cache ───────────────────────────────────
         if cache_to_db and not dry_run and rows_to_cache:
-            logger.info(f"  Caching {len(rows_to_cache)} new rows to price_history_yf...")
-            for i in range(0, len(rows_to_cache), 500):
+            # Deduplicate rows_to_cache on (symbol, date) to prevent
+            # "ON CONFLICT DO UPDATE cannot affect row a second time" errors
+            seen = set()
+            deduped_rows = []
+            for r in rows_to_cache:
+                key = (r["symbol"], r["date"])
+                if key not in seen:
+                    seen.add(key)
+                    deduped_rows.append(r)
+            if len(deduped_rows) != len(rows_to_cache):
+                logger.warning(f"  Deduplicated rows_to_cache: {len(rows_to_cache)} → {len(deduped_rows)}")
+            
+            logger.info(f"  Caching {len(deduped_rows)} new rows to price_history_yf...")
+            for i in range(0, len(deduped_rows), 500):
                 sb.table("price_history_yf").upsert(
-                    rows_to_cache[i:i + 500],
+                    deduped_rows[i:i + 500],
                     on_conflict="symbol,date"
                 ).execute()
-            logger.info(f"  Cached successfully — {len(rows_to_cache)} rows written")
+            logger.info(f"  Cached successfully — {len(deduped_rows)} rows written")
         elif dry_run and rows_to_cache:
             logger.info(f"  [DRY RUN] Skipping cache write of {len(rows_to_cache)} rows")
 

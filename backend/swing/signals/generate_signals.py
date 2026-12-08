@@ -1517,7 +1517,19 @@ def save_signals(signals):
 
     sb = get_supabase()
     run_date = signals[0]["date"]
-    sb.table("signal_log").upsert(signals, on_conflict="date,symbol").execute()
+    # Deduplicate on (date, symbol) to prevent
+    # "ON CONFLICT DO UPDATE cannot affect row a second time" errors
+    seen = set()
+    deduped_signals = []
+    for s in signals:
+        key = (s["date"], s["symbol"])
+        if key not in seen:
+            seen.add(key)
+            deduped_signals.append(s)
+    if len(deduped_signals) != len(signals):
+        logger.warning(f"  Deduplicated signals: {len(signals)} → {len(deduped_signals)}")
+    
+    sb.table("signal_log").upsert(deduped_signals, on_conflict="date,symbol").execute()
 
     current = {s["symbol"] for s in signals}
     try:

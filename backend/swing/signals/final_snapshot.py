@@ -633,12 +633,24 @@ def main(force: bool = False):
 
     # ── Write ─────────────────────────────────────────────────────────────────
     if not DRY_RUN:
+        # Deduplicate on (date, symbol) to prevent
+        # "ON CONFLICT DO UPDATE cannot affect row a second time" errors
+        seen = set()
+        deduped_rows = []
+        for r in output_rows:
+            key = (r["date"], r["symbol"])
+            if key not in seen:
+                seen.add(key)
+                deduped_rows.append(r)
+        if len(deduped_rows) != len(output_rows):
+            logger.warning(f"  Deduplicated output_rows: {len(output_rows)} → {len(deduped_rows)}")
+        
         written = 0
-        for i in range(0, len(output_rows), 100):
+        for i in range(0, len(deduped_rows), 100):
             sb.table("signal_output_daily").upsert(
-                output_rows[i:i+100], on_conflict="date,symbol"
+                deduped_rows[i:i+100], on_conflict="date,symbol"
             ).execute()
-            written += len(output_rows[i:i+100])
+            written += len(deduped_rows[i:i+100])
         logger.info(f"✓ signal_output_daily: {written} rows written for {today}")
     else:
         logger.info(f"[DRY RUN] Would write {len(output_rows)} rows to signal_output_daily")

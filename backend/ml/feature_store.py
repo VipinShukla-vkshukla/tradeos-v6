@@ -95,7 +95,8 @@ def record_proposal_features(
 ) -> str | None:
     """
     Record point-in-time features for a proposal.
-    Returns the inserted row id, or None on failure.
+    Returns the inserted/upserted row id, or None on failure.
+    Uses upsert to handle duplicate (symbol, framework, engine, trade_date) gracefully.
     """
     sb = sb or get_supabase()
     try:
@@ -108,7 +109,10 @@ def record_proposal_features(
             "context": json.dumps(context or {}, default=str),
             "created_at": "now()",
         }
-        resp = sb.table(ML_FEATURE_TABLE).insert(row).execute()
+        # Use upsert to handle duplicates on unique constraint (symbol, framework, engine, trade_date)
+        resp = sb.table(ML_FEATURE_TABLE).upsert(
+            row, on_conflict="symbol,framework,engine,trade_date"
+        ).execute()
         data = resp.data or []
         return data[0].get("id") if data else None
     except Exception as e:

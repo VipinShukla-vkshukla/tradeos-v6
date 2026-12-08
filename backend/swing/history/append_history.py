@@ -169,9 +169,21 @@ def main():
         })
 
     if not DRY_RUN:
-        for i in range(0, len(hist_rows), 200):
+        # Deduplicate on (snapshot_date, symbol) to prevent
+        # "ON CONFLICT DO UPDATE cannot affect row a second time" errors
+        seen = set()
+        deduped_rows = []
+        for r in hist_rows:
+            key = (r["snapshot_date"], r["symbol"])
+            if key not in seen:
+                seen.add(key)
+                deduped_rows.append(r)
+        if len(deduped_rows) != len(hist_rows):
+            logger.warning(f"  Deduplicated hist_rows: {len(hist_rows)} → {len(deduped_rows)}")
+        
+        for i in range(0, len(deduped_rows), 200):
             sb.table("msl_history").upsert(
-                hist_rows[i:i+200], on_conflict="snapshot_date,symbol"
+                deduped_rows[i:i+200], on_conflict="snapshot_date,symbol"
             ).execute()
 
     logger.info(f"✓ MSL History: {len(hist_rows)} rows snapshotted for {today}")

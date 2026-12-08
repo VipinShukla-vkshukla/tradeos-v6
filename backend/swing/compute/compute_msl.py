@@ -2752,9 +2752,21 @@ def write_results(sb, results: list, mode: str, today: str):
             base.pop("compute_source", None)
             base.pop("computed_at", None)
             upsert_rows.append(base)
-        for i in range(0, len(upsert_rows), 50):
-            sb.table("master_shortlist").upsert(upsert_rows[i:i+50], on_conflict="date,symbol").execute()
-        logger.success(f"✓ {mode}: {len(upsert_rows)} → master_shortlist")
+        # Deduplicate on (date, symbol) to prevent
+        # "ON CONFLICT DO UPDATE cannot affect row a second time" errors
+        seen = set()
+        deduped_rows = []
+        for r in upsert_rows:
+            key = (r["date"], r["symbol"])
+            if key not in seen:
+                seen.add(key)
+                deduped_rows.append(r)
+        if len(deduped_rows) != len(upsert_rows):
+            logger.warning(f"  Deduplicated upsert_rows: {len(upsert_rows)} → {len(deduped_rows)}")
+        
+        for i in range(0, len(deduped_rows), 50):
+            sb.table("master_shortlist").upsert(deduped_rows[i:i+50], on_conflict="date,symbol").execute()
+        logger.success(f"✓ {mode}: {len(deduped_rows)} → master_shortlist")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

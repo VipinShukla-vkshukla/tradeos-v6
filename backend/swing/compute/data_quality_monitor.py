@@ -259,7 +259,7 @@ def c06_msl_completeness(sb, td):
         yest_rows = (
             sb.table("msl_history")
               .select("symbol,final_score")
-              .eq("date", yesterday)
+              .eq("snapshot_date", yesterday)
               .not_.is_("final_score", "null")
               .execute().data
         )
