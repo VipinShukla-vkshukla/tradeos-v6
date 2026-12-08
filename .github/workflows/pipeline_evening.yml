@@ -52,6 +52,7 @@ jobs:
           OPENROUTER_API_KEY:     ${{ secrets.OPENROUTER_API_KEY }}
           AZURE_OPENAI_API_KEY:   ${{ secrets.AZURE_OPENAI_API_KEY }}
           AZURE_OPENAI_ENDPOINT:  ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          TELEGRAM_BOT_TOKEN:     ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:       ${{ secrets.TELEGRAM_CHAT_ID }}
           TZ: Asia/Kolkata
           DISPLAY: ':99'
