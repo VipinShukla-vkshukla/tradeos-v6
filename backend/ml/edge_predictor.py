@@ -255,7 +255,7 @@ class EdgePredictor:
 
             # Confidence based on model quality (CV R²) and sample count
             meta = self._model_meta.get(engine or "ALL", {})
-            cv_r2 = meta.get("cv_r2", 0.0)
+            cv_r2 = meta.get("cv_r2") or 0.0
             n_samples = meta.get("n_samples", 0)
 
             # Confidence: starts at 0, increases with R² and sample count
@@ -264,7 +264,11 @@ class EdgePredictor:
             return {
                 "predicted_r": round(pred, 3),
                 "confidence": round(confidence, 3),
-                "usable": confidence >= 0.3,
+                # CALIBRATION GATE: a model that explains no out-of-sample
+                # variance (CV R² <= 0) cannot beat the empirical prior's own
+                # mean -- blending it in only adds noise while looking like
+                # sophistication. Sample count alone is not evidence.
+                "usable": cv_r2 > 0 and confidence >= 0.3,
                 "reason": f"CV R²={cv_r2:.2f}, n={n_samples}",
             }
         except Exception as e:
