@@ -161,11 +161,16 @@ class EngineAgentBase(ABC):
         self._health.total_runs += 1
         self._running = True
     
-    def _end_run(self, success: bool, error: str = "") -> None:
-        """Mark run end and update health."""
+    def _end_run(self, success: bool, error: str = "",
+                 metadata: dict | None = None) -> None:
+        """Mark run end and update health. `metadata` is merged into the
+        heartbeat record the dashboard reads, so a caller can surface one
+        fact (e.g. intelligence_changed) without a new column."""
         duration_ms = (time.time() - self._last_run_start) * 1000
         self._running = False
         self._health.last_run = time.time()
+        if metadata:
+            self._health.metadata.update(metadata)
         
         if success:
             self._health.total_successes += 1
@@ -328,7 +333,7 @@ class EngineAgentBase(ABC):
             result = self._execute()
             changed = _INTEL_CACHE.get("hash") != before_hash
             duration_ms = int((time.time() - self._last_run_start) * 1000)
-            self._end_run(success=True)
+            self._end_run(success=True, metadata={"intelligence_changed": changed})
             # Local logging: agent complete
             self._log_agent_complete(trace_id, outputs=result, duration_ms=duration_ms)
             return {"status": "success", **result, "intelligence_changed": changed}
