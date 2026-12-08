@@ -353,6 +353,40 @@ def apply_decision(decision: CoordinatorDecision, intelligence: dict) -> bool:
         return False
 
 
+def _confirm_from_deferred(proposal: EngineProposal) -> str:
+    """
+    A change re-proposed in a LATER quarter confirms the earlier fit.
+
+    Governance's rule is fit in N, confirm in N+1, act in N+2. Only a repeat in
+    a later window counts as out-of-sample confirmation. The deferred rows this
+    coordinator persists (status DEFERRED, with their fitted_quarter) are the
+    evidence: if the same engine was already proposed the same change in an
+    earlier quarter, that earlier quarter is this proposal's confirmation.
+
+    Returns "" when there is no earlier matching fit, which governance reads as
+    "in-sample only".
+    """
+    try:
+        rows = (get_supabase().table("brain_proposals")
+                  .select("proposed_value,fitted_quarter")
+                  .eq("source", f"engine_{proposal.engine}")
+                  .eq("status", "DEFERRED")
+                  .order("id", desc=True).limit(50).execute().data or [])
+    except Exception as e:
+        logger.warning(f"  confirmation lookup failed for {proposal.engine}: {e}")
+        return ""
+    for r in rows:
+        raw = r.get("proposed_value")
+        try:
+            val = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            continue
+        fq = (r.get("fitted_quarter") or "").strip()
+        if val == proposal.new_params and fq and fq < proposal.fitted_quarter:
+            return fq
+    return ""
+
+
 def _check_phase5_preconditions(intelligence: dict) -> dict:
     """
     Check if Phase 5 preconditions are met.
@@ -551,6 +585,10 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
 
     for engine, proposal in proposals.items():
         if isinstance(proposal, EngineProposal):
+            # Out-of-sample confirmation before the gates see it: a repeat of
+            # this exact change in an earlier quarter is what turns in-sample
+            # evidence into a confirmation (governance: fit N, confirm N+1).
+            proposal.confirmed_quarter = _confirm_from_deferred(proposal)
             decision = evaluate_proposal(proposal, intelligence)
             decisions.append(decision)
 
@@ -572,6 +610,8 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
                         confidence=decision.proposal.confidence,
                         status="APPLIED",
                         high_impact=decision.proposal.net_r_improvement > 0.2,
+                        fitted_quarter=decision.proposal.fitted_quarter,
+                        confirmed_quarter=decision.proposal.confirmed_quarter,
                     )
                 else:
                     if decision.action == "DEFER":
@@ -592,6 +632,7 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
                             gate_results=decision.proposal.gate_details,
                             confidence=decision.proposal.confidence,
                             status="DEFERRED",
+                            fitted_quarter=decision.proposal.fitted_quarter,
                         )
                     else:
                         logger.error(f"Failed to apply decision for {engine}")
@@ -733,6 +774,8 @@ def log_brain_proposal(
     confidence: float,
     status: str = "APPLIED",
     high_impact: bool = False,
+    fitted_quarter: str = "",
+    confirmed_quarter: str = "",
 ) -> int | None:
     """Log proposal to brain_proposals table with rollback_value."""
     try:
@@ -752,6 +795,8 @@ def log_brain_proposal(
             "priority": 1 if high_impact else 5,
             "high_impact": high_impact,
             "rollback_value": json.dumps(old_value),
+            "fitted_quarter": fitted_quarter or None,
+            "confirmed_quarter": confirmed_quarter or None,
         }
 
         result = sb.table("brain_proposals").insert(row).execute()
