@@ -7,6 +7,8 @@ Provides common functionality: config, Supabase, logging, health tracking.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import time
 import uuid
@@ -29,6 +31,18 @@ try:
     LOCAL_LOGGING_AVAILABLE = True
 except ImportError:
     LOCAL_LOGGING_AVAILABLE = False
+
+
+# Process-local cache for the engine_intelligence_v2 blob, shared by every
+# agent thread in this process (AgentManager runs them as daemon threads).
+# See EngineAgentBase._load_intelligence for why this exists.
+_INTEL_TTL_S = 300
+_INTEL_CACHE: dict = {"data": None, "at": 0.0, "hash": None}
+
+
+def _intel_hash(intelligence: dict) -> str:
+    canonical = json.dumps(intelligence, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -207,24 +221,54 @@ class EngineAgentBase(ABC):
     # ═══════════════════════════════════════════════════════════════════════════════
     
     def _load_intelligence(self) -> dict:
-        """Load ENGINE_INTELLIGENCE_v2 from Supabase."""
+        """Load ENGINE_INTELLIGENCE_v2, through a process-local cache.
+
+        This blob is the whole 20-engine intelligence document (~35-135KB
+        depending on regime-embedding weights). Before this cache, every
+        agent run loaded it fresh one to four times, and saved it back one
+        to two times, across sixteen threads on 60s-3600s schedules — the
+        single largest Supabase egress source in the daemon (the registry's
+        own load_intelligence() was already cached in-process; this base
+        class bypassed that cache with a direct select on every call).
+        Loads now serve a deepcopy of the cached document for _INTEL_TTL_S;
+        saves update the cache and are skipped entirely when the document
+        is unchanged (the regime-embedding agent, the most frequent writer,
+        recomputes identical weights whenever its EOD inputs have not moved).
+        A failed load still returns the empty skeleton and is NOT cached,
+        so a transient failure cannot poison the cache with an empty blob.
+        """
+        cached = _INTEL_CACHE.get("data")
+        if cached is not None and time.time() - _INTEL_CACHE["at"] < _INTEL_TTL_S:
+            return copy.deepcopy(cached)
         try:
             row = self.sb.table("system_config").select("value").eq("key", "engine_intelligence_v2").execute().data
             if row and row[0].get("value"):
                 val = row[0]["value"]
-                return json.loads(val) if isinstance(val, str) else val
+                data = json.loads(val) if isinstance(val, str) else val
+                _INTEL_CACHE.update(
+                    data=copy.deepcopy(data), at=time.time(),
+                    hash=_intel_hash(data))
+                return copy.deepcopy(data)
         except Exception as e:
             logger.warning(f"{self.AGENT_NAME}: Failed to load intelligence: {e}")
         return {"engines": {}, "groups": {}, "regime_map": {}, "meta": {}}
-    
+
     def _save_intelligence(self, intelligence: dict) -> bool:
-        """Save ENGINE_INTELLIGENCE_v2 to Supabase."""
+        """Save ENGINE_INTELLIGENCE_v2 to Supabase (skipped if unchanged)."""
+        payload_hash = _intel_hash(intelligence)
+        if (_INTEL_CACHE.get("data") is not None
+                and _INTEL_CACHE.get("hash") == payload_hash):
+            _INTEL_CACHE["at"] = time.time()
+            return True
         try:
             self.sb.table("system_config").upsert({
                 "key": "engine_intelligence_v2",
                 "value": json.dumps(intelligence),
                 "updated_at": "now()",
             }).execute()
+            _INTEL_CACHE.update(
+                data=copy.deepcopy(intelligence), at=time.time(),
+                hash=payload_hash)
             return True
         except Exception as e:
             logger.error(f"{self.AGENT_NAME}: Failed to save intelligence: {e}")

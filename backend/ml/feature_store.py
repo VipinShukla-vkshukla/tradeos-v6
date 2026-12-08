@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,18 @@ from config import get_supabase, cfg_int, cfg_bool
 
 ML_FEATURE_TABLE = "ml_features"
 ML_LABEL_TABLE = "ml_labels"
+
+# Negative cache for the write path. record_proposal_features() is called
+# per scored proposal per allocator cycle; when ml_features/ml_labels do
+# not exist in the database (the tables are created by a migration that
+# has not been applied to this project's Supabase — confirmed absent from
+# the 2026-12-05 backup's table list), every one of those calls was a
+# failing PostgREST request, thousands per session, each also writing
+# error lines into the billed log stream. After a failure, writes are
+# skipped for an hour; one probe per hour then retries, so applying the
+# migration resumes recording within the hour without a restart.
+_WRITE_SKIP_UNTIL = 0.0
+_WRITE_SKIP_S = 3600.0
 
 
 def ensure_tables(sb=None) -> bool:
@@ -98,6 +111,9 @@ def record_proposal_features(
     Returns the inserted/upserted row id, or None on failure.
     Uses upsert to handle duplicate (symbol, framework, engine, trade_date) gracefully.
     """
+    global _WRITE_SKIP_UNTIL
+    if time.time() < _WRITE_SKIP_UNTIL:
+        return None
     sb = sb or get_supabase()
     try:
         row = {
@@ -113,9 +129,11 @@ def record_proposal_features(
         resp = sb.table(ML_FEATURE_TABLE).upsert(
             row, on_conflict="symbol,framework,engine,trade_date"
         ).execute()
+        _WRITE_SKIP_UNTIL = 0.0
         data = resp.data or []
         return data[0].get("id") if data else None
     except Exception as e:
+        _WRITE_SKIP_UNTIL = time.time() + _WRITE_SKIP_S
         logger.debug(f"  feature store: failed to record {symbol}/{engine}: {e}")
         return None
 
@@ -137,6 +155,9 @@ def record_resolved_outcome(
     Record the realized outcome for a previously recorded proposal.
     Joins back to ml_features via (symbol, framework, engine, trade_date).
     """
+    global _WRITE_SKIP_UNTIL
+    if time.time() < _WRITE_SKIP_UNTIL:
+        return None
     sb = sb or get_supabase()
     try:
         row = {
@@ -151,9 +172,11 @@ def record_resolved_outcome(
             "resolved_at": "now()",
         }
         resp = sb.table(ML_LABEL_TABLE).insert(row).execute()
+        _WRITE_SKIP_UNTIL = 0.0
         data = resp.data or []
         return data[0].get("id") if data else None
     except Exception as e:
+        _WRITE_SKIP_UNTIL = time.time() + _WRITE_SKIP_S
         logger.debug(f"  feature store: failed to record label for {symbol}/{engine}: {e}")
         return None
 

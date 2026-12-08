@@ -3024,7 +3024,12 @@ class IntradayEngine:
                 r_now is not None and prev_r is not None
                 and abs(r_now - float(prev_r)) >= 0.01)
             prev_pnl = p.get("unrealized_pnl")
-            pnl_moved = prev_pnl is None or abs(unrealized_pnl - float(prev_pnl)) >= 0.01
+            # ₹1, not ₹0.01: at a 1-paise trigger almost every tick wrote a
+            # full open_positions UPDATE (and PostgREST returns the whole
+            # ~3KB row), on the 3s guard lane. A ₹1 lag in the dashboard's
+            # stored P&L is invisible; the R trigger below (0.01R ≈ ₹2-4)
+            # still governs material moves.
+            pnl_moved = prev_pnl is None or abs(unrealized_pnl - float(prev_pnl)) >= 1.0
             if (not r_moved and not pnl_moved
                     and abs(hwm - float(p.get("high_water_mark") or 0)) < 0.005
                     and abs(mfe - float(p.get("max_favorable_excursion") or 0)) < 0.005

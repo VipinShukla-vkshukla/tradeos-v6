@@ -264,6 +264,8 @@ def main(once: bool = False, dry: bool = False) -> None:
     last_beat = 0.0
     last_poll = 0.0
     last_event_core = 0.0
+    last_standby_state = 0.0
+    last_priors_day = None
     # Alerted once per stretch of blindness, not once per cycle — see
     # kite.token_manager.should_alert_now(). Reset alongside blind_cycles
     # itself whenever prices resume, so a LATER stretch (WiFi drops again
@@ -431,8 +433,16 @@ def main(once: bool = False, dry: bool = False) -> None:
                 prices = feed.all_prices()
                 if prices and not was_active:
                     # Standby: keep state warm so a promotion is instant, but
-                    # commit nothing.
-                    engine.load_state()
+                    # commit nothing. Throttled to 60s: load_state() re-reads
+                    # signal_output_daily select-* for the latest date
+                    # (~300KB) plus open_positions, so at the 15s eval cadence
+                    # a standby daemon burns ~450MB/day of Supabase egress
+                    # doing work the 300s slow timer below already does. A
+                    # minute of staleness in a standby changes nothing a
+                    # promotion would act on differently.
+                    if now - last_standby_state >= 60:
+                        engine.load_state()
+                        last_standby_state = now
                 elif prices:
                     blind_cycles = 0
                     token_alert_sent = False
@@ -814,7 +824,21 @@ def main(once: bool = False, dry: bool = False) -> None:
                     n = engine._allocator.flush()
                     if n:
                         logger.info(f"  allocator: flushed {n} verdict(s)")
-                    engine._allocator.refresh_priors()
+                    # Priors are EOD-static intraday: intraday_priors reads
+                    # resolved outcome_pct (written only by resolve_day at
+                    # the close) and swing_priors reads outcome_* on plans
+                    # (written only by the evening pipeline). Re-fetching
+                    # them every 300s all session re-downloads identical
+                    # populations — swing_priors alone is a live, uncached
+                    # fetch_all of signal_output_daily (~250-900KB depending
+                    # on swing_data_since). Refresh once per day here; the
+                    # allocator's own lazy init in _score_proposals covers a
+                    # mid-day restart. Hurdle populations are NOT throttled:
+                    # today's arrivals legitimately enter them intraday.
+                    _today_s = today_ist().isoformat()
+                    if last_priors_day != _today_s:
+                        engine._allocator.refresh_priors()
+                        last_priors_day = _today_s
                     engine._allocator.refresh_priority_criteria()
                     engine._allocator.refresh_hurdle_populations()
 

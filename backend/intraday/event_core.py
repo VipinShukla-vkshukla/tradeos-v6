@@ -100,6 +100,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
 from config import IST, cfg_bool, cfg_int, today_ist
 
+# (trade_date, symbol, strategy) -> last logged entry, for shadow-insert
+# dedup. This pass runs every 2s on every dirty symbol with NO dedup of its
+# own: a setup that stays valid for an hour was re-inserted into
+# intraday_event_shadow on every tick that touched its symbol (~5,000 rows
+# on 2026-12-01 alone, per the 2026-12-05 backup). The polling loop's
+# _record_setup dedups on symbol+strategy with a 0.35% entry-drift bound;
+# the shadow log now applies the same bound so a persistent detection is
+# one row per materially-different entry, not one row per tick.
+_SHADOW_LOGGED: dict = {}
+_SHADOW_DEDUP_DRIFT = 0.0035
+
 
 def check(engine, feed) -> int:
     """
@@ -195,6 +206,12 @@ def check(engine, feed) -> int:
             except Exception as e:
                 logger.debug(f"  event_core: IGN fast-entry failed for {sym} — {e}")
 
+        _dkey = (trade_date, best.symbol, best.strategy)
+        _prev_entry = _SHADOW_LOGGED.get(_dkey)
+        if (_prev_entry and best.entry
+                and abs(best.entry - _prev_entry) / _prev_entry <= _SHADOW_DEDUP_DRIFT):
+            continue
+
         try:
             engine.sb.table("intraday_event_shadow").insert({
                 "trade_date":  trade_date,
@@ -217,6 +234,9 @@ def check(engine, feed) -> int:
                     default=str)),
             }).execute()
             logged += 1
+            if len(_SHADOW_LOGGED) > 20000:
+                _SHADOW_LOGGED.clear()
+            _SHADOW_LOGGED[_dkey] = best.entry
         except Exception as e:
             logger.debug(f"  event_core: shadow log failed for {sym} — {e}")
 

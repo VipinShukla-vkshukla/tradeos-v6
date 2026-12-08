@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import sys
 import statistics
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -403,7 +404,23 @@ class Allocator:
         if (getattr(self, "_corr_cache_regime", None) == regime
                 and getattr(self, "_corr_cache", None)):
             return  # Already cached for this regime
-        
+
+        # NEGATIVE GUARD — an empty build must not mean "rebuild on every
+        # select()". _build_correlation_cache returns {} whenever no engine
+        # pair clears the 10-common-days floor (or every group query fails,
+        # as on 2026-12-04 when a wrong column name made each build throw):
+        # {} is falsy, so the check in select() — `not _corr_cache` — called
+        # a full 26-query rebuild on every 15s cycle, all session. An empty
+        # result is a finding, not a missing cache: record the attempt and
+        # do not rebuild for the same regime within the hour.
+        _now = time.time()
+        if (getattr(self, "_corr_attempt_regime", None) == regime
+                and not getattr(self, "_corr_cache", None)
+                and _now - getattr(self, "_corr_attempt_at", 0.0) < 3600):
+            return
+        self._corr_attempt_regime = regime
+        self._corr_attempt_at = _now
+
         try:
             self._corr_cache = _build_correlation_cache(regime)
             self._corr_cache_regime = regime
