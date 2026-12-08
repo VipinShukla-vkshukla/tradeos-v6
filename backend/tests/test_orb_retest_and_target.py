@@ -25,7 +25,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from tests import cfg_ctx                                          # noqa: E402
+from tests import engine_param_ctx                            # noqa: E402
+
+
+def _orb_ctx(values):
+    """ORB reads its parameters from ENGINE_INTELLIGENCE_v2 via get_param();
+    cfg_ctx() cannot reach that store, so engine keys go through both."""
+    return engine_param_ctx(values, engine="ORB")
 from config import IST                                             # noqa: E402
 from intraday.strategies.base import Bar, SymbolContext             # noqa: E402
 from intraday.strategies.orb import OpeningRangeBreakout, _retest_and_held  # noqa: E402
@@ -138,14 +144,14 @@ def _weak_break_ctx_with_retest():
 
 def test_a_weak_break_is_refused_with_retest_confirmation_off():
     ctx = _weak_break_ctx_with_retest()
-    with cfg_ctx({"orb_retest_confirmation_enabled": "false",
+    with _orb_ctx({"orb_retest_confirmation_enabled": "false",
                   "intraday_min_risk_pct": "0.0", "orb_min_minutes_since_open": "0"}):
         assert OpeningRangeBreakout().evaluate(ctx, PRIME) is None
 
 
 def test_the_same_weak_break_is_rescued_by_a_genuine_retest():
     ctx = _weak_break_ctx_with_retest()
-    with cfg_ctx({"orb_retest_confirmation_enabled": "true",
+    with _orb_ctx({"orb_retest_confirmation_enabled": "true",
                   "intraday_min_risk_pct": "0.0", "orb_min_minutes_since_open": "0"}):
         setup = OpeningRangeBreakout().evaluate(ctx, PRIME)
     assert setup is not None, "a genuinely retested break must be taken"
@@ -161,7 +167,7 @@ def test_a_weak_break_with_no_retest_is_still_refused_even_when_enabled():
         _bar(16, high=101.98, low=101.94, close=101.96, t0=t0),  # never probes >101.9 meaningfully then away
     ]
     ctx = SymbolContext(symbol="TEST", ltp=101.95, bars=bars)
-    with cfg_ctx({"orb_retest_confirmation_enabled": "true",
+    with _orb_ctx({"orb_retest_confirmation_enabled": "true",
                   "intraday_min_risk_pct": "0.0", "orb_min_minutes_since_open": "0"}):
         assert OpeningRangeBreakout().evaluate(ctx, PRIME) is None
 
@@ -193,7 +199,7 @@ def _wide_range_ctx():
 
 def test_measured_move_widens_the_target_when_the_range_is_wide():
     ctx = _wide_range_ctx()
-    with cfg_ctx({"orb_measured_move_target_enabled": "true",
+    with _orb_ctx({"orb_measured_move_target_enabled": "true",
                   "intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0",
                   "orb_target_r": "0.3", "orb_min_minutes_since_open": "0"}):
         setup = OpeningRangeBreakout().evaluate(ctx, PRIME)
@@ -207,7 +213,7 @@ def test_measured_move_widens_the_target_when_the_range_is_wide():
 
 def test_measured_move_off_restores_the_flat_multiple_exactly():
     ctx = _wide_range_ctx()
-    with cfg_ctx({"orb_measured_move_target_enabled": "false",
+    with _orb_ctx({"orb_measured_move_target_enabled": "false",
                   "intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0",
                   "orb_target_r": "0.3", "orb_min_minutes_since_open": "0"}):
         setup = OpeningRangeBreakout().evaluate(ctx, PRIME)
@@ -217,22 +223,28 @@ def test_measured_move_off_restores_the_flat_multiple_exactly():
     assert setup.meta.get("measured_move_used") is False
 
 
-def test_measured_move_does_not_win_at_the_default_target_r():
+def test_measured_move_does_not_win_when_the_r_target_is_larger():
     """
-    THE HONEST COUNTERPART. Documents the structural fact the fixture above
-    had to work around: at the code's OWN shipped default (orb_target_r=2.0),
-    the flat multiple wins against this same wide range, because ORB's own
-    stop-at-range-low rule makes risk >= range_height. max() is doing its
-    job correctly; it simply has little to bite on until a trade's risk is
-    small relative to the range that produced it.
+    The other direction of the same max(): when the flat R multiple is larger
+    than the measured move, the measured move changes nothing.
+
+    This test used to claim the flat multiple won at the SHIPPED DEFAULT
+    (orb_target_r=2.0). It did -- but only because the cfg_ctx() overrides
+    were silently ignored: they cannot reach ENGINE_INTELLIGENCE_v2, where
+    get_param() reads, so orb_max_risk_pct stayed at 1.20 and this wide-range
+    fixture was refused before a target was ever computed. With the overrides
+    actually applied, the measured move wins at 2.0R -- exactly what the test
+    above pins. So the direction is kept, with an R multiple that genuinely
+    makes the flat target the larger one.
     """
     ctx = _wide_range_ctx()
-    with cfg_ctx({"orb_measured_move_target_enabled": "true",
+    with _orb_ctx({"orb_measured_move_target_enabled": "true",
+                  "orb_target_r": "4.0",
                   "intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0",
                   "orb_min_minutes_since_open": "0"}):
         setup = OpeningRangeBreakout().evaluate(ctx, PRIME)
     assert setup is not None
-    by_r = setup.entry + (setup.entry - setup.stop) * 2.0
+    by_r = setup.entry + (setup.entry - setup.stop) * 4.0
     assert abs(setup.target - by_r) < 0.01, (setup.target, by_r)
     assert setup.meta.get("measured_move_used") is False
 
@@ -270,21 +282,21 @@ def _strong_break_ctx(minutes_after_open: float):
 
 def test_a_break_inside_the_first_45_minutes_is_refused():
     ctx = _strong_break_ctx(30)   # 09:45 — inside the OPEN bucket
-    with cfg_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0"}):
+    with _orb_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0"}):
         assert OpeningRangeBreakout().evaluate(ctx, PRIME) is None, (
             "a break at 09:45 must be refused at the default 45-minute gate")
 
 
 def test_the_identical_break_fires_once_45_minutes_have_passed():
     ctx = _strong_break_ctx(46)   # 10:01
-    with cfg_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0"}):
+    with _orb_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0"}):
         assert OpeningRangeBreakout().evaluate(ctx, PRIME) is not None, (
             "the identical setup must fire once past the open-hour cutoff")
 
 
 def test_zero_disables_the_open_hour_gate():
     ctx = _strong_break_ctx(16)   # 09:31 — would be refused at the default
-    with cfg_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0",
+    with _orb_ctx({"intraday_min_risk_pct": "0.0", "orb_max_risk_pct": "3.0",
                   "orb_min_minutes_since_open": "0"}):
         assert OpeningRangeBreakout().evaluate(ctx, PRIME) is not None, (
             "0 must restore the pre-fix behaviour, not merely shrink the window"
@@ -319,7 +331,7 @@ TESTS = [
     ("measured move off restores the flat multiple exactly",
      test_measured_move_off_restores_the_flat_multiple_exactly),
     ("measured move does not win at the default target_r",
-     test_measured_move_does_not_win_at_the_default_target_r),
+     test_measured_move_does_not_win_when_the_r_target_is_larger),
     ("a break inside the first 45 minutes is refused",
      test_a_break_inside_the_first_45_minutes_is_refused),
     ("the identical break fires once 45 minutes have passed",
