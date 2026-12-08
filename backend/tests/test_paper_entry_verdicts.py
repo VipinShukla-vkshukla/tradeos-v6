@@ -20,7 +20,10 @@ the one gap.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -107,6 +110,29 @@ def _isolated_logs(tmp_path, monkeypatch):
     """The audit log is written to ./logs; keep each test's out of the repo."""
     monkeypatch.chdir(tmp_path)
     yield
+
+
+def _isolated(fn):
+    """Run fn in a fresh temp cwd, whatever runner invoked it.
+
+    tools.verify does not run pytest fixtures, so without this the autouse
+    fixture above never chdirs and _verdicts() reads the repo's real,
+    accumulated logs/intraday_setups.jsonl — every \"exactly this verdict\"
+    assertion then fails on rows written by earlier runs (proven on
+    bdd7591, before the fixture existed in this form). Wrapping the TESTS
+    entries makes the isolation hold under both runners; under pytest the
+    fixture chdirs first and the wrapper restores cwd to that tmp_path.
+    """
+    @wraps(fn)
+    def _run():
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            try:
+                fn()
+            finally:
+                os.chdir(cwd)
+    return _run
 
 
 def test_auto_entry_off_is_recorded():
@@ -276,23 +302,23 @@ def test_the_exception_detail_lands_in_meta_not_the_verdict_column():
 
 TESTS = [
     ("auto-entry off is recorded",
-     test_auto_entry_off_is_recorded),
+     _isolated(test_auto_entry_off_is_recorded)),
     ("concurrency cap is recorded",
-     test_concurrency_cap_is_recorded),
+     _isolated(test_concurrency_cap_is_recorded)),
     ("daily budget is recorded",
-     test_daily_budget_is_recorded),
+     _isolated(test_daily_budget_is_recorded)),
     ("paper capacity refusal is recorded",
-     test_paper_capacity_refusal_is_recorded),
+     _isolated(test_paper_capacity_refusal_is_recorded)),
     ("already-held race is recorded",
-     test_already_held_race_is_recorded),
+     _isolated(test_already_held_race_is_recorded)),
     ("a failed fill is recorded",
-     test_a_failed_fill_is_recorded),
+     _isolated(test_a_failed_fill_is_recorded)),
     ("a position write failure is recorded",
-     test_position_write_failure_is_recorded),
+     _isolated(test_position_write_failure_is_recorded)),
     ("a confirmed open returns True",
-     test_a_confirmed_open_returns_true),
+     _isolated(test_a_confirmed_open_returns_true)),
     ("an exception is recorded, not only logged",
-     test_an_exception_is_recorded_not_only_logged),
+     _isolated(test_an_exception_is_recorded_not_only_logged)),
     ("the exception detail lands in meta, not the verdict column",
-     test_the_exception_detail_lands_in_meta_not_the_verdict_column),
+     _isolated(test_the_exception_detail_lands_in_meta_not_the_verdict_column)),
 ]

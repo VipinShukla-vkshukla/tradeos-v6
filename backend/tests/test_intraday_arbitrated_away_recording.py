@@ -23,6 +23,9 @@ engine recorded them.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+from functools import wraps
 from pathlib import Path
 
 import pytest
@@ -65,6 +68,29 @@ def _isolated_logs(tmp_path, monkeypatch):
     """The audit log is written to ./logs; keep each test's out of the repo."""
     monkeypatch.chdir(tmp_path)
     yield
+
+
+def _isolated(fn):
+    """Run fn in a fresh temp cwd, whatever runner invoked it.
+
+    tools.verify does not run pytest fixtures, so without this the autouse
+    fixture above never chdirs and _rows() reads the repo's real,
+    accumulated logs/intraday_setups.jsonl — every exact-row-count
+    assertion then fails on rows written by earlier runs (proven on
+    bdd7591, before these tests read the audit log). Wrapping the TESTS
+    entries makes the isolation hold under both runners; under pytest the
+    fixture chdirs first and the wrapper restores cwd to that tmp_path.
+    """
+    @wraps(fn)
+    def _run():
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            try:
+                fn()
+            finally:
+                os.chdir(cwd)
+    return _run
 
 
 def test_record_setup_accepts_the_new_verdict_cleanly():
@@ -133,9 +159,9 @@ def test_shadow_and_arbitrated_away_are_never_the_same_verdict():
 
 
 TESTS = [
-    ("_record_setup accepts ARBITRATED_AWAY cleanly", test_record_setup_accepts_the_new_verdict_cleanly),
-    ("ARBITRATED_AWAY never written as a traded qty", test_arbitrated_away_never_written_as_a_traded_qty),
-    ("dedup still applies to ARBITRATED_AWAY", test_dedup_still_applies_to_arbitrated_away_same_as_every_other_verdict),
-    ("a verdict change still writes a fresh row", test_a_verdict_change_still_writes_a_fresh_row),
-    ("SHADOW and ARBITRATED_AWAY are never the same verdict", test_shadow_and_arbitrated_away_are_never_the_same_verdict),
+    ("_record_setup accepts ARBITRATED_AWAY cleanly", _isolated(test_record_setup_accepts_the_new_verdict_cleanly)),
+    ("ARBITRATED_AWAY never written as a traded qty", _isolated(test_arbitrated_away_never_written_as_a_traded_qty)),
+    ("dedup still applies to ARBITRATED_AWAY", _isolated(test_dedup_still_applies_to_arbitrated_away_same_as_every_other_verdict)),
+    ("a verdict change still writes a fresh row", _isolated(test_a_verdict_change_still_writes_a_fresh_row)),
+    ("SHADOW and ARBITRATED_AWAY are never the same verdict", _isolated(test_shadow_and_arbitrated_away_are_never_the_same_verdict)),
 ]
