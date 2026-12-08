@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from intraday.session import PRIME  # was the literal PRIME, a phase that
                                     # does not exist — see test_break_confirmation
-from tests import cfg_ctx
+from tests import cfg_ctx, engine_param_ctx
 from tests._fixtures import CLEAN_STOCK, ctx_for
 
 #: Shorts must be ON for the engine to be exercised at all.
@@ -257,10 +257,12 @@ def test_max_risk_pct_refuses_a_stop_wider_than_the_cap():
     detection without cutting SDN's own strongest cohort.
     """
     from intraday.strategies.short_distribution import ShortDistribution
-    with cfg_ctx({**SHORTS_ON, "intraday_short_max_risk_pct": "0.5"}):
+    with engine_param_ctx({**SHORTS_ON, "intraday_short_max_risk_pct": "0.5"},
+                          engine="SHORT_DISTRIBUTION"):
         assert ShortDistribution().evaluate(ctx_for("breakdown"), PRIME) is None, \
             "0.645%-risk breakdown must be refused against a 0.5% cap"
-    with cfg_ctx({**SHORTS_ON, "intraday_short_max_risk_pct": "1.50"}):
+    with engine_param_ctx({**SHORTS_ON, "intraday_short_max_risk_pct": "1.50"},
+                          engine="SHORT_DISTRIBUTION"):
         assert ShortDistribution().evaluate(ctx_for("breakdown"), PRIME) is not None, \
             "the same setup must pass at the shipped default cap"
 

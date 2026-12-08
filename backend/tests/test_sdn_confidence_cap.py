@@ -14,7 +14,7 @@ until it is armed, and it does the right thing when it is.
 
 from __future__ import annotations
 
-from tests import cfg_ctx
+from tests import cfg_ctx, engine_param_ctx
 from intraday.strategies.short_distribution import confidence_is_usable
 
 
@@ -32,12 +32,14 @@ def test_an_explicit_zero_is_still_inert():
     the same rule allocation/hurdle.py learned on 10-Aug at a cost of a
     session's trading.
     """
-    with cfg_ctx({"intraday_short_max_confidence": "0.0"}):
+    with engine_param_ctx({"intraday_short_max_confidence": "0.0"},
+                          engine="SHORT_DISTRIBUTION"):
         assert confidence_is_usable(0.94)
 
 
 def test_armed_at_075_refuses_only_the_losing_bucket():
-    with cfg_ctx({"intraday_short_max_confidence": "0.75"}):
+    with engine_param_ctx({"intraday_short_max_confidence": "0.75"},
+                          engine="SHORT_DISTRIBUTION"):
         for keep in (0.55, 0.62, 0.66, 0.70, 0.75):
             assert confidence_is_usable(keep), f"{keep} is inside the cap"
         for drop in (0.76, 0.79, 0.82, 0.94):
