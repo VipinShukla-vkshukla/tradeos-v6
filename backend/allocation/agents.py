@@ -14,6 +14,11 @@ It does not score, size, rank or write: those stay in `Allocator`, which
 remains the one place a verdict is produced. This is a strategy object, not a
 second decision maker.
 """
+from __future__ import annotations
+
+from datetime import datetime
+
+from config import IST, cfg_float
 from allocation import policies as P
 
 
@@ -49,6 +54,37 @@ class SwingAgent(BookAgent):
     def policy(self, scored, bar, slots, field, bar_before_floor, priority):
         return P.swing_assignment(scored, bar, slots, field,
                                  bar_before_floor=bar_before_floor)
+
+    def age_deferrals(self, book: dict, verdicts: list[dict]) -> None:
+        """
+        DEFER has a defined lifecycle, not an implicit one.
+
+        Re-arms on a cadence, is invalidated by a bounded drift from the price
+        it was deferred at, and expires at a stated time. Without all three a
+        deferral is a leak: the proposal is neither taken nor refused, it simply
+        stops being anybody's problem, and it never resolves into evidence.
+
+        `book` is passed in rather than held here: this agent is a stateless
+        singleton, and per-session state on it would leak between processes and
+        between tests.
+        """
+        drift_pct = cfg_float("alloc_defer_max_drift_pct", 0.75)
+        now = datetime.now(IST)
+        for v in verdicts:
+            if v["verdict"] != P.DEFER:
+                continue
+            p = v["proposal"]
+            prev = book.get(p.key())
+            if prev:
+                moved = abs(p.entry - prev["entry"]) / prev["entry"] * 100.0
+                if moved > drift_pct:
+                    v["verdict"] = P.DECLINE
+                    v["reason"] = (f"deferred at {prev['entry']:.2f}, now {p.entry:.2f} "
+                                   f"({moved:.2f}% away) — this is no longer the "
+                                   f"proposal that was deferred")
+                    book.pop(p.key(), None)
+                    continue
+            book[p.key()] = {"entry": p.entry, "at": now}
 
 
 class IntradayAgent(BookAgent):

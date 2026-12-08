@@ -1025,31 +1025,10 @@ class Allocator:
 
     # ── DEFER lifecycle ────────────────────────────────────────────────────
     def _age_deferrals(self, verdicts: list[dict]) -> None:
-        """
-        DEFER has a defined lifecycle, not an implicit one.
-
-        Re-arms on a cadence, is invalidated by a bounded drift from the price
-        it was deferred at, and expires at a stated time. Without all three a
-        deferral is a leak: the proposal is neither taken nor refused, it simply
-        stops being anybody's problem, and it never resolves into evidence.
-        """
-        drift_pct = cfg_float("alloc_defer_max_drift_pct", 0.75)
-        now = datetime.now(IST)
-        for v in verdicts:
-            if v["verdict"] != DEFER:
-                continue
-            p: Proposal = v["proposal"]
-            prev = self._deferred.get(p.key())
-            if prev:
-                moved = abs(p.entry - prev["entry"]) / prev["entry"] * 100.0
-                if moved > drift_pct:
-                    v["verdict"] = DECLINE
-                    v["reason"] = (f"deferred at {prev['entry']:.2f}, now {p.entry:.2f} "
-                                   f"({moved:.2f}% away) — this is no longer the "
-                                   f"proposal that was deferred")
-                    self._deferred.pop(p.key(), None)
-                    continue
-            self._deferred[p.key()] = {"entry": p.entry, "at": now}
+        """Delegate: DEFER is a swing-only concept, so its lifecycle lives on
+        SwingAgent. Kept as a method because select() and existing callers
+        bind to this name."""
+        agent_for("SWING").age_deferrals(self._deferred, verdicts)
 
     # ── write-time collapse — migration 129, 08-Sep-2026 ────────────────────
     @staticmethod
