@@ -577,6 +577,22 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
                     if decision.action == "DEFER":
                         deferred_count += 1
                         logger.warning(f"Deferred {engine}: {decision.reason}")
+                        # PERSIST the deferral. Without this row the proposal
+                        # was counted, logged, and gone at cycle end -- so
+                        # "proposals accumulate until the boundary" (the whole
+                        # point of governance) never actually happened.
+                        log_brain_proposal(
+                            engine=engine,
+                            proposal_type="ENGINE_PARAMETERS",
+                            target_key=f"engine_intelligence_v2.engines.{engine}.entry_params",
+                            old_value=decision.proposal.old_params,
+                            new_value=decision.proposal.new_params,
+                            rationale=decision.reason,
+                            backtest_result=decision.proposal.gate_details,
+                            gate_results=decision.proposal.gate_details,
+                            confidence=decision.proposal.confidence,
+                            status="DEFERRED",
+                        )
                     else:
                         logger.error(f"Failed to apply decision for {engine}")
 
