@@ -1435,6 +1435,18 @@ def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, f
                     min_r=cfg_float("swing_regime_min_r_to_trim", 0.5))
                 if not verdict.allow:
                     logger.info(f"  scale-out held: {sym} -- {verdict.reason}")
+                    # TIGHTEN INSTEAD OF SELL. A refused trim must still reduce
+                    # risk: move the stop to breakeven when the trade is not
+                    # underwater and the stop is still below entry. The
+                    # position's own stop then owns any real exit, at one price,
+                    # instead of nine partials at nine prices.
+                    gain_r = float(result.get("gain_r") or 0.0)
+                    entry = float(pos.get("entry_price") or 0)
+                    sl = float(pos.get("active_sl") or pos.get("planned_stop") or 0)
+                    if gain_r >= 0 and entry and sl and sl < entry:
+                        _patch_position(sb, pos, {"active_sl": round(entry, 2)})
+                        logger.info(f"  stop tightened to breakeven: {sym} "
+                                    f"{sl:.2f} -> {entry:.2f}")
                     continue
                 _REGIME_ACTED.add(key)
                 if cfg("swing_regime_action_mode", "log") != "act":
