@@ -125,6 +125,7 @@ TABLES WRITTEN
 import sys
 import json
 import re
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
@@ -264,23 +265,58 @@ def load_events_at_entry(sb, symbol: str, entry_date: str) -> str:
         return "None recorded"
 
 
+# Sector-keyed cache of the lessons a dedup check reads, filled once per run
+# and kept in sync by the persist loop's own writes. Cleared with the rest of
+# the per-run state by reset_lesson_loop_state().
+_existing_lessons_cache: dict[str, list[dict]] = {}
+
+
+def _lesson_exists_for(trade: dict, analyzed_contexts: list[str]) -> bool:
+    """True when a lesson for this trade's (symbol, strategy) is already stored.
+
+    startswith, not equality of truncated strings. A short
+    "<symbol> <strategy>" (e.g. "NATIONALUM GAP") is only the BEGINNING of the
+    stored scenario_context ("NATIONALUM GAP grade=C ..."), so comparing
+    ``f"{sym} {strategy}"[:20] == context[:20]`` silently failed to skip almost
+    every already-analysed trade and every rerun double-counted the learning
+    loop.
+    """
+    prefix = f"{trade.get('symbol', '')} {trade.get('strategy')}"
+    return any(c.startswith(prefix) for c in analyzed_contexts)
+
+
 def load_existing_lessons(sb, strategy: str, sector: str,
                             scenario_type: str) -> list[dict]:
     """
     Fetch recent lessons matching same (strategy, sector, scenario_type)
     within DEDUP_WINDOW_DAYS for deduplication check.
+
+    The sector read is cached for the run: the persist loop calls this once
+    per closed trade and re-paging the same sector list was ~110 identical
+    round trips per evening. The loop's own writes are written through to
+    the cache (handle_lesson_dedup's increment, the lesson insert), so a
+    later trade sees exactly what a fresh read would have returned.
+
+    scenario_type is matched against the lesson's own column. It used to be
+    searched inside scenario_context, where it is never written (the context
+    is "<symbol> <strategy> grade=... subtype=... | P&L: ..."), so the dedup
+    path could never fire and every trade inserted a new lesson instead.
     """
     try:
-        cutoff = (today_ist() - timedelta(days=DEDUP_WINDOW_DAYS)).isoformat()
-        rows = fetch_all(lambda: sb.table("lessons")
-                  .select("id,corrective_rule,confidence,times_applied,scenario_context")
-                  .eq("impacted_sector", sector)
-                  .eq("is_active", True)
-                  .gte("date", cutoff))
-        # Filter for same strategy + scenario_type in scenario_context
+        rows = _existing_lessons_cache.get(sector)
+        if rows is None:
+            cutoff = (today_ist() - timedelta(days=DEDUP_WINDOW_DAYS)).isoformat()
+            rows = fetch_all(lambda: sb.table("lessons")
+                      .select("id,scenario_type,corrective_rule,confidence,"
+                              "times_applied,scenario_context")
+                      .eq("impacted_sector", sector)
+                      .eq("is_active", True)
+                      .gte("date", cutoff))
+            _existing_lessons_cache[sector] = rows
+        # Same strategy (in scenario_context) + same scenario type.
         return [r for r in rows
                 if strategy in (r.get("scenario_context") or "")
-                and scenario_type in (r.get("scenario_context") or "")]
+                and scenario_type == (r.get("scenario_type") or "")]
     except Exception as e:
         logger.warning(f"Existing lessons check failed: {e}")
         return []
@@ -722,6 +758,83 @@ def compute_lesson_confidence(trade_grade: str, is_win: bool,
 # Find applicable existing lessons for a completed trade
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ── Per-run cache + deferred writes for the lesson loop ──────────────────────
+# The loop runs once per closed trade. As originally written that meant three
+# Supabase reads per trade (two of them paged over the whole active lesson set
+# with no date window) plus one UPDATE per matched lesson (up to 8). On
+# 2026-12-09 the 22_post_trade step took 1439s for ~110 trades with AI
+# disabled: ~800s before the first lesson was logged, ~640s persisting them,
+# almost all of it sequential round trips. The lessons table only grows
+# (~110 rows/day), so the per-trade read cost grows with it.
+#
+# Fix: read each symbol/sector/scenario once per run and buffer the outcome
+# updates in memory, flushing ONE update per distinct lesson at the end.
+# Semantics are unchanged: _pending_view() overlays the buffered counters on
+# every cached row, so each trade sees exactly the times_applied/times_worked
+# a fresh read would have returned, and retired lessons drop out of matching
+# the same way the is_active=true filter dropped them before.
+_lessons_cache: dict[tuple[str, str], list[dict]] = {}
+_lesson_pending: dict[str, dict] = {}
+
+
+def reset_lesson_loop_state():
+    """Drop the per-run lesson cache and buffered outcome updates."""
+    _lessons_cache.clear()
+    _lesson_pending.clear()
+    _existing_lessons_cache.clear()
+
+
+def _cached_lessons(kind: str, key: str, build) -> list[dict]:
+    """Fetch-once-per-run wrapper around a lessons SELECT."""
+    ck = (kind, key)
+    if ck not in _lessons_cache:
+        _lessons_cache[ck] = build()
+    return _lessons_cache[ck]
+
+
+def _pending_view(row: dict) -> dict | None:
+    """Overlay this run's buffered lesson-loop state on a cached row.
+
+    Returns None for a lesson already retired earlier in this run, matching
+    what a fresh is_active=true read would no longer return.
+    """
+    st = _lesson_pending.get(row.get("id"))
+    if not st:
+        return row
+    if not st["is_active"]:
+        return None
+    return {**row,
+            "times_applied": st["times_applied"],
+            "times_worked":  st["times_worked"],
+            "confidence":    st["confidence"]}
+
+
+def flush_lesson_updates(sb) -> dict:
+    """Write the buffered lesson-loop updates: one UPDATE per distinct lesson."""
+    updated = retired = failed = 0
+    for lid, st in list(_lesson_pending.items()):
+        try:
+            sb.table("lessons").update({
+                "times_applied": st["times_applied"],
+                "times_worked":  st["times_worked"],
+                "confidence":    st["confidence"],
+                "is_active":     st["is_active"],
+            }).eq("id", lid).execute()
+            updated += 1
+            if not st["is_active"]:
+                retired += 1
+        except Exception as e:
+            failed += 1
+            logger.warning(f"Lesson outcome update failed for id={lid}: {e}")
+    if updated or failed:
+        logger.debug(f"  Lesson confidence loop flushed: {updated} updated "
+                     f"({retired} retired), {failed} failed")
+    _lesson_pending.clear()
+    _lessons_cache.clear()
+    _existing_lessons_cache.clear()  # retirements just landed in the DB
+    return {"updated": updated, "retired": retired, "failed": failed}
+
+
 def _find_applicable_lessons(sb, trade: dict, signal_ctx: dict,
                               lesson_data: dict) -> list[dict]:
     """
@@ -748,15 +861,16 @@ def _find_applicable_lessons(sb, trade: dict, signal_ctx: dict,
 
     # ── Match 1: exact symbol ──
     try:
-        rows = fetch_all(lambda:
+        rows = _cached_lessons("symbol", sym, lambda: fetch_all(lambda:
             sb.table("lessons")
               .select("id,corrective_rule,scenario_type,impacted_sector,"
                       "times_applied,times_worked,confidence,scenario_context,source")
               .eq("is_active", True)
               .contains("linked_symbols", [sym])
-        )
+        ))
         for r in rows:
-            if r["id"] not in seen_ids:
+            r = _pending_view(r)
+            if r is not None and r["id"] not in seen_ids:
                 seen_ids.add(r["id"])
                 applicable.append(r)
     except Exception as e:
@@ -765,15 +879,16 @@ def _find_applicable_lessons(sb, trade: dict, signal_ctx: dict,
     # ── Match 2: sector + signal_type context ──
     if sector:
         try:
-            rows = fetch_all(lambda:
+            rows = _cached_lessons("sector", sector, lambda: fetch_all(lambda:
                 sb.table("lessons")
                   .select("id,corrective_rule,scenario_type,impacted_sector,"
                           "times_applied,times_worked,confidence,scenario_context,source")
                   .eq("is_active", True)
                   .ilike("impacted_sector", f"%{sector}%")
-            )
+            ))
             for r in rows:
-                if r["id"] not in seen_ids:
+                r = _pending_view(r)
+                if r is not None and r["id"] not in seen_ids:
                     ctx = (r.get("scenario_context") or "").lower()
                     if signal_type and signal_type.lower()[:8] in ctx:
                         seen_ids.add(r["id"])
@@ -784,7 +899,7 @@ def _find_applicable_lessons(sb, trade: dict, signal_ctx: dict,
     # ── Match 3: same scenario_type (same failure pattern) ──
     if scenario:
         try:
-            rows = (
+            rows = _cached_lessons("scenario", scenario, lambda: (
                 sb.table("lessons")
                   .select("id,corrective_rule,scenario_type,impacted_sector,"
                           "times_applied,times_worked,confidence,scenario_context,source")
@@ -793,9 +908,10 @@ def _find_applicable_lessons(sb, trade: dict, signal_ctx: dict,
                   .order("date", desc=True)
                   .limit(3)
                   .execute().data
-            )
+            ))
             for r in rows:
-                if r["id"] not in seen_ids:
+                r = _pending_view(r)
+                if r is not None and r["id"] not in seen_ids:
                     seen_ids.add(r["id"])
                     applicable.append(r)
         except Exception as e:
@@ -856,7 +972,20 @@ def _update_lesson_outcomes(sb, applicable_lessons: list[dict],
         if "CALIBRATION" in source:
             continue
 
-        new_applied = (lesson.get("times_applied") or 0) + 1
+        # Buffered state: seed from the (possibly cached) row the first time
+        # this lesson is touched in the run, then carry forward. Reading the
+        # row back from the DB after every trade was one round trip per match;
+        # _pending_view() already gives later trades the same numbers.
+        state = _lesson_pending.get(lid)
+        if state is None:
+            state = {
+                "times_applied": int(lesson.get("times_applied") or 0),
+                "times_worked":  int(lesson.get("times_worked") or 0),
+                "confidence":    float(lesson.get("confidence") or 0.5),
+                "is_active":     True,
+            }
+
+        new_applied = state["times_applied"] + 1
 
         # Determine if this lesson "worked" for this trade
         lesson_worked = False
@@ -881,7 +1010,7 @@ def _update_lesson_outcomes(sb, applicable_lessons: list[dict],
         else:
             lesson_worked = is_win
 
-        new_worked = (lesson.get("times_worked") or 0) + (1 if lesson_worked else 0)
+        new_worked = state["times_worked"] + (1 if lesson_worked else 0)
         new_conf   = round(new_worked / new_applied, 3) if new_applied > 0 else 0.5
 
         # Retirement check
@@ -893,24 +1022,23 @@ def _update_lesson_outcomes(sb, applicable_lessons: list[dict],
             and "MANUAL" not in source
         )
 
-        try:
-            sb.table("lessons").update({
-                "times_applied": new_applied,
-                "times_worked":  new_worked,
-                "confidence":    new_conf,
-                "is_active":     not should_retire,
-            }).eq("id", lid).execute()
-            updated_count += 1
+        # Buffer the write; flush_lesson_updates() sends one UPDATE per
+        # distinct lesson at the end of the run instead of one per match.
+        _lesson_pending[lid] = {
+            "times_applied": new_applied,
+            "times_worked":  new_worked,
+            "confidence":    new_conf,
+            "is_active":     not should_retire,
+        }
+        updated_count += 1
 
-            if should_retire:
-                retired_count += 1
-                logger.info(
-                    f"  Lesson {lid} auto-retired: "
-                    f"conf={new_conf:.1%} after {new_applied} uses | "
-                    f"type={lesson.get('scenario_type','?')}"
-                )
-        except Exception as e:
-            logger.warning(f"Lesson outcome update failed for id={lid}: {e}")
+        if should_retire and state["is_active"]:
+            retired_count += 1
+            logger.info(
+                f"  Lesson {lid} auto-retired: "
+                f"conf={new_conf:.1%} after {new_applied} uses | "
+                f"type={lesson.get('scenario_type','?')}"
+            )
 
     if updated_count > 0:
         logger.debug(
@@ -1413,6 +1541,9 @@ def analyze_trades_batch(trades: list[dict], sb,
     active_provider = (provider_override if provider_override
                        else cfg("ai_provider", "disabled").lower())
     batch_size = max(1, cfg_int("post_trade_batch_size", 10))
+    # Fresh cache/buffer for this run; the flush below writes the lesson-loop
+    # outcomes once at the end instead of one UPDATE per matched lesson.
+    reset_lesson_loop_state()
     results: list[dict] = []
     for start in range(0, len(trades), batch_size):
         chunk = trades[start:start + batch_size]
@@ -1426,6 +1557,7 @@ def analyze_trades_batch(trades: list[dict], sb,
             results.extend(
                 analyze_trade(t, sb, provider_override=active_provider)
                 for t in chunk)
+    flush_lesson_updates(sb)
     return results
 
 
@@ -1580,11 +1712,31 @@ def handle_lesson_dedup(sb, lesson: dict, existing: list[dict]) -> bool:
         ex_words  = set(ex_rule.split())
         overlap   = len(new_words & ex_words)
         if overlap >= 3:
+            new_applied = (ex.get("times_applied") or 0) + 1
+            new_conf    = min(float(ex.get("confidence") or 1.0) + 0.02, 0.99)
             try:
                 sb.table("lessons").update({
-                    "times_applied": (ex.get("times_applied") or 0) + 1,
-                    "confidence":    min(float(ex.get("confidence") or 1.0) + 0.02, 0.99),
+                    "times_applied": new_applied,
+                    "confidence":    new_conf,
                 }).eq("id", ex["id"]).execute()
+                # Write through to the run cache so a later trade's dedup read
+                # sees this increment exactly as a fresh query would.
+                ex["times_applied"] = new_applied
+                ex["confidence"]    = new_conf
+                # Same for any cached lesson-loop copies of this row, so the
+                # dedup branch does not have to drop the whole lesson cache.
+                for _rows in _lessons_cache.values():
+                    for _r in _rows:
+                        if _r.get("id") == ex["id"]:
+                            _r["times_applied"] = new_applied
+                            _r["confidence"]    = new_conf
+                # If the lesson loop already buffered a write for this lesson,
+                # carry the increment there too: the flush at the end of the
+                # run must not overwrite it with the pre-dedup counters.
+                st = _lesson_pending.get(ex["id"])
+                if st is not None:
+                    st["times_applied"] += 1
+                    st["confidence"] = min(st["confidence"] + 0.02, 0.99)
                 logger.info(
                     f"Dedup: lesson id={ex['id']} times_applied++ "
                     f"(overlap={overlap} words with new corrective_rule)"
@@ -1732,6 +1884,7 @@ def main():
         logger.warning("⛔ Kill switch active — post_trade_analysis skipped")
         return {"status": "skipped", "reason": "kill_switch"}
 
+    reset_lesson_loop_state()
     sb     = get_supabase()
     cutoff = (today_ist() - timedelta(days=7)).isoformat()
 
@@ -1748,7 +1901,7 @@ def main():
     existing_sc = fetch_all(lambda: sb.table("lessons")
                      .select("scenario_context")
                      .gte("date", cutoff))
-    analyzed_prefixes = {(r.get("scenario_context") or "")[:20] for r in existing_sc}
+    analyzed_contexts = [r.get("scenario_context") or "" for r in existing_sc]
 
     # ── AI budget gating (v1 logic retained) ─────────────────────────────────
     max_stocks    = cfg_int("ai_max_stocks_per_day", 20)
@@ -1781,21 +1934,44 @@ def main():
     pending: list[dict] = []
     for trade in trades:
         sym = trade.get("symbol", "")
-        ctx_prefix = f"{sym} {trade.get('strategy')}"[:20]
-        if ctx_prefix in analyzed_prefixes:
+        if _lesson_exists_for(trade, analyzed_contexts):
             logger.debug(f"Skipping {sym} — lesson already exists this window")
             continue
         pending.append(trade)
+
+    # Visible count of what the dedup-window skip did: if a rerun of the same
+    # trades shows pending == trades, the skip is not matching (wrong DB or a
+    # scenario_context prefix mismatch), and the learning loop would double-count.
+    logger.info(f"  {len(trades)} closed trade(s) in window: "
+                f"{len(pending)} pending, "
+                f"{len(trades) - len(pending)} already analysed")
+
+    # One example pair when the skip is suspicious: same-symbol stored prefixes
+    # next to the prefix this run is looking for. A symbol with NONE here means
+    # no lesson for it exists in the window at all (wrong DB / older window);
+    # a near-miss string means the prefix changed shape (strategy rename etc.).
+    if pending and analyzed_contexts:
+        _sample = pending[0]
+        _sym    = _sample.get("symbol", "")
+        _want   = f"{_sym} {_sample.get('strategy')}"
+        _have   = [c[:30] for c in analyzed_contexts if c.startswith(_sym)]
+        logger.info(f"  dedup-window sample: pending prefix={_want!r}; "
+                    f"stored prefix(es) for {_sym}: {_have[:3] or 'NONE'}")
 
     # ── Batched analysis: ONE AI call per post_trade_batch_size trades ──
     # Order-of-work preserved: every pending trade analysed exactly once,
     # stored in original order below. A batch-level failure falls back to the
     # per-trade path for that batch only (today's behaviour); a single
     # unusable AI item falls back to rule-based for that trade only.
+    _t_prep     = time.time()
     lessons_all = analyze_trades_batch(pending, sb,
                                        provider_override=provider_eff)
+    logger.info(f"  Prepared {len(pending)} trade lesson(s) in "
+                f"{time.time() - _t_prep:.1f}s")
     analyzed_pairs = list(zip(pending, lessons_all))
 
+    _t_persist = time.time()
+    entry_grades: dict[str, list] = {}
     for trade, lesson in analyzed_pairs:
         sym = trade.get("symbol", "")
         if not lesson:
@@ -1817,11 +1993,7 @@ def main():
         # does not itself discriminate by framework) — see that migration's
         # own note for why.
         if (trade.get("framework") or "SWING").upper() == "SWING" and trade.get("id"):
-            try:
-                sb.table("closed_positions").update(
-                    {"entry_grade": grade}).eq("id", trade["id"]).execute()
-            except Exception as e:
-                logger.debug(f"  {sym}: entry_grade write failed — {e}")
+            entry_grades.setdefault(grade, []).append(trade["id"])
 
         # Dedup check
         existing_lsn = load_existing_lessons(
@@ -1845,7 +2017,20 @@ def main():
             continue
 
         # Insert new lesson
-        sb.table("lessons").insert(lesson).execute()
+        _inserted = sb.table("lessons").insert(lesson).select("id").execute().data
+        _lessons_cache.clear()  # later dedup reads must see the new row
+        _sector = lesson.get("impacted_sector") or ""
+        if _inserted and _sector in _existing_lessons_cache:
+            # Write through to the run's dedup cache: a later trade in the same
+            # sector must see this row exactly as a fresh query would.
+            _existing_lessons_cache[_sector].append({
+                "id":               _inserted[0].get("id"),
+                "scenario_type":    lesson.get("scenario_type"),
+                "corrective_rule":  lesson.get("corrective_rule"),
+                "confidence":       lesson.get("confidence"),
+                "times_applied":    0,
+                "scenario_context": lesson.get("scenario_context"),
+            })
         analyzed_count += 1
         if lesson.get("source", "").startswith("AI:"):
             ai_count_this_run += 1
@@ -1858,6 +2043,24 @@ def main():
         # Enrich signal_log (v2: outcome + ai_note + execution_status)
         if enrich_signal_log(sb, trade, lesson):
             signal_match_count += 1
+
+    # One UPDATE per grade instead of one per trade: entry_grade is written for
+    # every closed SWING trade and read by nothing later in this run, so
+    # grouping the ids by grade loses nothing.
+    for _g, _ids in entry_grades.items():
+        try:
+            sb.table("closed_positions").update(
+                {"entry_grade": _g}).in_("id", _ids).execute()
+        except Exception as e:
+            logger.debug(f"  entry_grade write failed for {len(_ids)} "
+                         f"trade(s) grade {_g} — {e}")
+
+    # Dedup-path lesson-loop updates only (prepare phase already flushed its
+    # own buffer inside analyze_trades_batch).
+    _flushed = flush_lesson_updates(sb)
+    logger.info(f"  Persisted lessons in {time.time() - _t_persist:.1f}s"
+                + (f" | lesson loop: {_flushed['updated']} updated on flush"
+                   if _flushed["updated"] or _flushed["failed"] else ""))
 
     # Denominator is the SWING trades, not every trade. Reporting against all
     # of them read as "5/16 enriched" — a permanent-looking failure — when
