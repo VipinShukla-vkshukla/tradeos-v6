@@ -690,7 +690,13 @@ def main(once: bool = False, dry: bool = False) -> None:
                         intraday_to_swing = {
                             "RISK_ON": "RISK ON",
                             "NEUTRAL": "NEUTRAL",
-                            "CAUTION": "NEUTRAL",
+                            # CAUTION is a deteriorating tape, not a neutral
+                            # one. It used to map to NEUTRAL here while
+                            # engine_registry.INTRADAY_TO_SWING_REGIME mapped
+                            # the same word to RECOVERING -- two answers for
+                            # one fact. RECOVERING is the conservative side
+                            # (lower engine weights, tighter exits).
+                            "CAUTION": "RECOVERING",
                             "RISK_OFF": "RISK OFF",
                         }
                         fresh_swing_regime = intraday_to_swing.get(

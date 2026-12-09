@@ -192,6 +192,29 @@ def step_regime_gate() -> bool:
             sizing = "HALF"
             max_entries = 1
 
+        # Rule 4: LIVE CAN ONLY TIGHTEN. The EOD rules above decide whether
+        # entries are allowed at all; the live mirror (swing_market_regime,
+        # written by the daemon every 300s) may refuse more but may never
+        # re-open what EOD closed. A live RISK OFF blocks; a live RECOVERING
+        # (the new CAUTION mapping) halves size. Failure to read it changes
+        # nothing, the same fail-open direction as the whole gate.
+        try:
+            _live = (sb.table("system_config").select("value")
+                       .eq("key", "swing_market_regime").execute().data or [])
+            live_regime = ((_live[0]["value"] if _live else "") or "").upper().replace("_", " ")
+            if live_regime == "RISK OFF" and not blocked:
+                blocked = True
+                block_reasons.append("live regime RISK OFF")
+                sizing = "MINIMAL"
+            elif live_regime == "RECOVERING" and not blocked:
+                if sizing == "NORMAL":
+                    sizing = "HALF"
+                max_entries = 1 if max_entries is None else min(max_entries, 1)
+                size_mult = min(size_mult, 0.5)
+                block_reasons.append("live regime RECOVERING")
+        except Exception as e:
+            logger.debug(f"  live regime ratchet unavailable: {e}")
+
         # Write to system_config
         gate_payload = {
             "swing_entries_blocked": "true" if blocked else "false",
