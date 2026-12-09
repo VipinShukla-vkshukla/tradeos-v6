@@ -444,6 +444,7 @@ AI_KEYS = {
     "grok":      os.getenv("GROK_API_KEY", ""),
     "copilot":   os.getenv("AZURE_OPENAI_API_KEY", ""),
     "openrouter":os.getenv("OPENROUTER_API_KEY", ""),
+    "opencode":  os.getenv("OPENCODE_API_KEY", ""),
 }
 # Ollama (local, free, unlimited) - runs on daemon server
 OLLAMA_BASE_URL   = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")

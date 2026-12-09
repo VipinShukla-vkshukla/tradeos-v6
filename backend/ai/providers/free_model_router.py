@@ -41,21 +41,29 @@ class CheapModel:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# FREE MODELS (Verified free on OpenRouter)
+# FREE MODELS (verified free on OpenRouter)
 # ═══════════════════════════════════════════════════════════════════════════════
+# Checked against https://openrouter.ai/api/v1/models (pricing.prompt == 0
+# AND pricing.completion == 0) on 2026-12-10. The free pool rotates: four of
+# the previous entries (gemini-2.0-flash-exp, llama-3.1-405b, qwen-2.5-72b,
+# phi-3.5-mini) had been retired or moved to paid, and each dead entry is a
+# failed call before the next one is tried.
 
 FREE_MODELS = [
     # Tier 1: Highest reasoning (use sparingly)
     FreeModel("nvidia/nemotron-3-ultra-550b-a55b:free", "optimization", 20, 1),
-    FreeModel("meta-llama/llama-3.1-405b-instruct:free", "deep_analysis", 10, 1),
+    FreeModel("meta/muse-ember-1.1:free", "deep_analysis", 10, 1),
     FreeModel("nvidia/nemotron-3.5-super-vl:free", "vision_reasoning", 10, 1),
-    
+
     # Tier 2: Fast reasoning (primary workhorses)
-    FreeModel("google/gemini-2.0-flash-exp:free", "fast_reasoning", 30, 2),
-    FreeModel("qwen/qwen-2.5-72b-instruct:free", "multilingual_reasoning", 20, 2),
-    
+    FreeModel("nvidia/nemotron-3.5-lightning:free", "fast_reasoning", 30, 2),
+    FreeModel("google/gemma-4-31b-it:free", "multilingual_reasoning", 20, 2),
+    FreeModel("particle-ai/particle-1:free", "deep_analysis", 10, 2),
+
     # Tier 3: Ultra-fast classification/extraction
-    FreeModel("microsoft/phi-3.5-mini-instruct:free", "extraction", 50, 3),
+    FreeModel("google/gemma-4-26b-a4b-it:free", "extraction", 50, 3),
+    FreeModel("liquid/lfm-3-1.7b:free", "extraction", 50, 3),
+    FreeModel("openrouter/free", "general", 30, 3),
 ]
 
 # ═══════════════════════════════════════════════════════════════════════════════

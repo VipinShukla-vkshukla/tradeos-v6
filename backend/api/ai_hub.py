@@ -264,10 +264,10 @@ def _get_llm_usage() -> LLMUsage:
             by_tier={"free": 600, "cheap": 200},
             by_model={
                 "nvidia/nemotron-3-ultra-550b-a55b:free": 150,
-                "meta-llama/llama-3.1-405b-instruct:free": 80,
-                "qwen/qwen-2.5-72b-instruct:free": 120,
-                "google/gemini-2.0-flash-exp:free": 180,
-                "microsoft/phi-3.5-mini-instruct:free": 200,
+                "meta/muse-ember-1.1:free": 80,
+                "nvidia/nemotron-3.5-lightning:free": 120,
+                "google/gemma-4-31b-it:free": 180,
+                "liquid/lfm-3-1.7b:free": 200,
             },
             avg_latency_ms=1200,
         )

@@ -43,15 +43,16 @@ def _openrouter_models() -> list[str]:
     If unset: ["deepseek/deepseek-chat"] — unchanged historical behaviour.
 
     Suggested value (verified against the live OpenRouter catalog on
-    2026-11-15; there is NO free deepseek or free gemini on OpenRouter):
+    2026-12-10; there is NO free deepseek or free gemini on OpenRouter):
 
-      nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free,google/gemini-3-flash-preview,deepseek/deepseek-v4.1-flash
+      nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free
 
-    That is: two strong free models, the meta free router, Gemini 3 Flash
-    (budget paid, ~$0.5/$3 per 1M tokens), and near-free deepseek v4.1 flash.
-    Free `:free` endpoints carry OpenRouter's shared free-pool limits, so
+    That is: three strong free models plus the meta free router. Free
+    `:free` endpoints carry OpenRouter's shared free-pool limits, so
     ordering all zero-cost models first means paid models only get touched
-    when the free pool is exhausted.
+    when the free pool is exhausted. Append paid models after these if you
+    want a paid fallback (for example google/gemini-3-flash-preview or
+    deepseek/deepseek-v4.1-flash).
     """
     raw = cfg("openrouter_models", "deepseek/deepseek-chat")
     models = [m.strip() for m in raw.split(",") if m.strip()]
@@ -197,6 +198,7 @@ def _get_provider(name: str):
     from ai.providers.grok_provider     import GrokProvider
     from ai.providers.copilot_provider  import CopilotProvider
     from ai.providers.openrouter_provider import OpenRouterProvider
+    from ai.providers.opencode_provider import OpenCodeProvider
     from ai.providers.ollama_provider   import OllamaProvider
     from ai.providers.ml_provider       import MLProvider
 
@@ -208,6 +210,7 @@ def _get_provider(name: str):
         "grok":      lambda: GrokProvider(AI_KEYS["grok"]),
         "copilot":   lambda: CopilotProvider(AI_KEYS["copilot"], AZURE_ENDPOINT, AZURE_DEPLOYMENT),
         "openrouter":lambda: OpenRouterProvider(AI_KEYS["openrouter"]),
+        "opencode":  lambda: OpenCodeProvider(AI_KEYS["opencode"]),
         "ollama":    lambda: OllamaProvider(),
         "ml":        lambda: MLProvider(),
     }
@@ -467,17 +470,20 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
         log_usage(call_site, "gemini", model_name, resp, framework)
         return resp.text.strip()
 
-    # ── OpenAI-compatible: openai / deepseek / grok / copilot / openrouter ─
+    # ── OpenAI-compatible: openai / deepseek / grok / copilot /
+    #    openrouter / opencode ─
     # DeepSeek and Grok use the OpenAI SDK but point to different base URLs.
     # Copilot sets base_url via its constructor from AZURE_ENDPOINT.
     # OpenAI uses base_url=None which defaults to api.openai.com.
     # OpenRouter uses base_url https://openrouter.ai/api/v1.
-    if name in ("openai", "deepseek", "grok", "copilot", "openrouter"):
+    # OpenCode uses https://opencode.ai/inference/openai/v1.
+    if name in ("openai", "deepseek", "grok", "copilot", "openrouter", "opencode"):
         import openai
         _base_urls = {
             "deepseek":  "https://api.deepseek.com",
             "grok":      "https://api.x.ai/v1",
             "openrouter":"https://openrouter.ai/api/v1",
+            "opencode":  "https://opencode.ai/inference/openai/v1",
         }
         _models = {
             "openai":   "gpt-4o-mini",
@@ -495,8 +501,9 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
         # OpenRouter gets an ordered list of models (see _openrouter_models):
         # if the head model is rate-limited / out of credits / unavailable,
         # the next is tried automatically so the caller never notices.
-        # Every other provider gets its historical single attempt — their
-        # failures are handled by raw_completion's outer provider chain.
+        # OpenCode Zen gets the same treatment from its own verified free
+        # list. Every other provider gets its historical single attempt —
+        # their failures are handled by raw_completion's outer provider chain.
         if name == "openrouter" and not configured_model:
             models = _openrouter_attempt_order(_openrouter_models())
             if not models:
@@ -504,6 +511,9 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
                     "openrouter: every configured model is exhausted for "
                     "today's free quota (429/402) — nothing to try until "
                     "the daily reset or credits are added")
+        elif name == "opencode" and not configured_model:
+            from ai.providers.opencode_provider import OPENCODE_FREE_MODELS
+            models = list(OPENCODE_FREE_MODELS)
         else:
             models = [default_model]
 
@@ -520,23 +530,24 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
                     _OR_STATE["last_good"] = model
                 return text
             except Exception as e:
-                if name == "openrouter":
-                    until = _daily_quota_reset(e)
-                    if until is not None:
-                        _OR_STATE["dead_until"][model] = until
-                        logger.warning(
-                            f"  openrouter model {model} quota exhausted — "
-                            f"skipping for the rest of this run (until "
-                            f"{time.strftime('%H:%M', time.localtime(until))})")
+                if name in ("openrouter", "opencode"):
+                    if name == "openrouter":
+                        until = _daily_quota_reset(e)
+                        if until is not None:
+                            _OR_STATE["dead_until"][model] = until
+                            logger.warning(
+                                f"  openrouter model {model} quota exhausted — "
+                                f"skipping for the rest of this run (until "
+                                f"{time.strftime('%H:%M', time.localtime(until))})")
                     if i < len(models) - 1:
                         logger.warning(
-                            f"  openrouter model {model} failed — trying next: {e}")
+                            f"  {name} model {model} failed — trying next: {e}")
                         continue
                     raise
                 raise
         # Unreachable (the last iteration either returns or raises), but kept
         # so the control flow is obvious to readers and linters.
-        raise RuntimeError("raw_completion: no OpenRouter model succeeded")
+        raise RuntimeError("raw_completion: no model succeeded")
 
     raise RuntimeError(f"raw_completion not implemented for provider: {name}")
 

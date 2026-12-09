@@ -232,7 +232,11 @@ class EngineExpiryCalendarAgent(EngineAgentBase):
                 "days_to_weekly_expiry": next_weekly["days_to_expiry"] if next_weekly else 999,
                 "is_expiry_week": next_weekly["days_to_expiry"] <= 5 if next_weekly else False,
                 "is_monthly_expiry_week": next_monthly["days_to_expiry"] <= 5 if next_monthly else False,
-                "updated_at": datetime.now().isoformat(),
+                # `timestamp`, not `updated_at`: the table's own schema
+                # (fix_db_schema_v4.sql / fix_remaining_schema.sql) has
+                # timestamp TIMESTAMPTZ DEFAULT NOW() and no updated_at column
+                # at all, so every upsert here failed with PGRST204.
+                "timestamp": datetime.now().isoformat(),
             }
             
             sb.table("intraday_market_context").upsert(context_data).execute()

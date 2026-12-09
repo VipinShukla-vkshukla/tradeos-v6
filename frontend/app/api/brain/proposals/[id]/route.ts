@@ -49,10 +49,10 @@ async function callAI(prompt: string, cfg: Record<string, string>): Promise<stri
 
   if (provider === 'openrouter') {
     const OPENROUTER_MODELS = [
-      'baidu/ernie-5.5-flash-preview:free',
+      'nvidia/nemotron-3.5-lightning:free',
       'nvidia/nemotron-3.5-super-vl:free',
       'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'recursive/flint-v1.0:free',
+      'recursive/flint-v1.1:free',
       'openrouter/free',
     ];
     const apiKey = process.env.OPENROUTER_API_KEY;

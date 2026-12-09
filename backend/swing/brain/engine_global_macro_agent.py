@@ -156,13 +156,22 @@ class EngineGlobalMacroAgent(EngineAgentBase):
             
             if row:
                 r = row[0]
+
+                def _num(key: str, default: float) -> float:
+                    # dict.get's default only applies when the KEY is absent.
+                    # These columns exist but can be NULL, and float(None)
+                    # raised "float() argument must be a string or a real
+                    # number, not 'NoneType'" on every run that hit one.
+                    v = r.get(key)
+                    return float(default if v is None else v)
+
                 return {
-                    "nifty_5d_chg_pct": float(r.get("nifty_5d_chg_pct", 0)),
-                    "nifty_20d_chg_pct": float(r.get("nifty_20d_chg_pct", 0)),
-                    "above_200dma_pct": float(r.get("above_200dma_pct", 50)),
-                    "advance_decline_ratio": float(r.get("advance_decline_ratio", 1)),
-                    "india_vix": float(r.get("india_vix", 15)),
-                    "nifty_atr_pct": float(r.get("nifty_atr_pct", 1.5)),
+                    "nifty_5d_chg_pct": _num("nifty_5d_chg_pct", 0),
+                    "nifty_20d_chg_pct": _num("nifty_20d_chg_pct", 0),
+                    "above_200dma_pct": _num("above_200dma_pct", 50),
+                    "advance_decline_ratio": _num("advance_decline_ratio", 1),
+                    "india_vix": _num("india_vix", 15),
+                    "nifty_atr_pct": _num("nifty_atr_pct", 1.5),
                 }
             
             # Fallback: try yfinance

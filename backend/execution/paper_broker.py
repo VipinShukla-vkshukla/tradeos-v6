@@ -324,6 +324,87 @@ def close_position(symbol: str, exit_price: float, reason: str, detail: str,
         return False
 
 
+def close_partial(symbol: str, qty: int, exit_price: float, reason: str = "",
+                  detail: str = "", sb=None) -> PaperFill:
+    """
+    Book a partial exit of a PAPER position.
+
+    The paper counterpart of the live scale-out leg. Both call sites
+    (intraday.engine's exit ladder and control.position_lifecycle's shared
+    scale-out helper) already move the quantity on open_positions
+    themselves, so this does NOT repeat that bookkeeping. What it does is
+    the part they don't:
+
+      · prices the exit fill through the same cost model as place(),
+      · records it in intraday_broker_log tagged PAPER (the same trail the
+        live leg writes, so one query shows both),
+      · stamps partial_booked_price on the open row. close_position()
+        folds booked P&L from partial_booked_qty AND partial_booked_price;
+        position_lifecycle's path updates the quantity but not the price,
+        so without this the realised tranche is valued at zero.
+
+    Signature takes reason/detail/sb as optional because the two callers
+    disagree: engine.py passes all three, position_lifecycle passes only a
+    reason string and relies on the default database handle.
+    """
+    sb = sb or get_supabase()
+    if qty <= 0 or not exit_price or exit_price <= 0:
+        return PaperFill(False, None, None, 0, 0.0, "no quantity or price")
+
+    framework, direction, product = "INTRADAY", "LONG", None
+    row_id = None
+    try:
+        rows = (sb.table("open_positions")
+                  .select("id,framework,product,direction")
+                  .eq("symbol", symbol).eq("mode", "PAPER").execute().data or [])
+        if rows:
+            row_id = rows[0].get("id")
+            framework = (rows[0].get("framework") or framework).upper()
+            direction = (rows[0].get("direction") or direction).upper()
+            product = rows[0].get("product")
+    except Exception as e:
+        logger.debug(f"  paper partial: could not read {symbol}'s row: {e}")
+
+    product = (product or product_for(framework)).upper()
+    # The leg that FLATTENS the position: SELL a long, BUY to cover a short.
+    side = "BUY" if direction == "SHORT" else "SELL"
+    f = simulate_fill(symbol, side, int(qty), "MARKET", None,
+                      float(exit_price), product=product)
+
+    label = f"SCALE_OUT: {reason}" + (f" | {detail}" if detail else "")
+    try:
+        sb.table("intraday_broker_log").insert({
+            "ts": datetime.now(IST).isoformat(),
+            "symbol": symbol,
+            "channel": "PAPER",
+            "action": "FILLED" if f.ok else "NOT_FILLED",
+            "side": side,
+            "ref_id": f.order_id,
+            "price": f.fill_price,
+            "quantity": int(qty) if f.ok else 0,
+            "detail": f"[{framework}] {label} | {f.message}",
+            "framework": framework,
+        }).execute()
+    except Exception as e:
+        logger.debug(f"  paper partial log write failed: {e}")
+
+    if f.ok:
+        try:
+            q = sb.table("open_positions").update({"partial_booked_price": f.fill_price})
+            # The row this tranche belongs to, not every PAPER row that shares
+            # the symbol (swing + intraday can both hold the same name).
+            q = q.eq("id", row_id) if row_id is not None else (
+                q.eq("symbol", symbol).eq("mode", "PAPER"))
+            q.execute()
+        except Exception as e:
+            logger.debug(f"  paper partial: could not stamp booked price: {e}")
+        logger.info(f"  📄 PAPER SCALE_OUT {qty} {symbol} @ {f.fill_price:.2f} "
+                    f"— {reason[:60]}")
+    else:
+        logger.warning(f"  📄 PAPER SCALE_OUT {symbol} NOT FILLED — {f.message}")
+    return f
+
+
 def open_position(symbol: str, qty: int, fill_price: float, setup: dict,
                   framework: str = "INTRADAY", sb=None,
                   charges: float = 0.0) -> bool:
