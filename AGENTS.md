@@ -15,6 +15,22 @@
 - Explain the purpose of changes before implementing complex modifications.
 - Check dependencies and integration impacts before changing interfaces.
 
+## Solution design standard (every ask, every session)
+- **Think in one system, not one file.** Before proposing a solution, map
+  every area it touches: the decision path, the learning loop, the agent
+  layer, configuration, schema, the dashboard, tests and operations. State the
+  impact on each, including "no impact, because ...".
+- **Prefer extending an existing mechanism over adding a parallel one.** A new
+  module, agent, table, config key or loop must justify why the existing leg
+  cannot carry the change. Do not grow legs.
+- **A solution is not done until it is integrated and verified.** It must be
+  reachable from its real call site, covered by a targeted test, and compared
+  against the full-suite baseline so a regression is visible rather than
+  assumed away.
+- **Answer the strategic question first:** does this improve expectancy,
+  safety or measurement? If a change only moves code around, say so before
+  building it.
+
 ## Trading safety
 - Never place live orders or initiate live trading.
 - Never execute the production trading workflow.
