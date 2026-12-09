@@ -1351,6 +1351,7 @@ def evaluate_scale_out(pos: dict, ltp: float, regime: str = "NEUTRAL",
     return {
         "action": "SCALE_OUT",
         "reason": reason_text,
+        "gain_r": round(gain_r, 2),
         "detail": (f"{gain_r:+.2f}R, regime={regime_u} — scaling out "
                    f"{so['scale_out_qty']}/{current_qty} shares "
                    f"({so['scale_out_value']:,.0f})"),
@@ -1362,6 +1363,9 @@ def evaluate_scale_out(pos: dict, ltp: float, regime: str = "NEUTRAL",
 # ─────────────────────────────────────────────────────────────────────────────
 # SWING REGIME SCALE-OUT CHECKER (Evening Pipeline Integration)
 # ─────────────────────────────────────────────────────────────────────────────
+
+_REGIME_ACTED: set[tuple] = set()
+
 
 def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, float],
                                   trade_date: str) -> list[dict]:
@@ -1395,6 +1399,11 @@ def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, f
                         .lt("date", trade_date)
                         .order("date", desc=True).limit(10).execute().data) or []
     
+    # Episode memory is day-scoped: keys embed the trade date, so a new day
+    # starts clean and a long-lived daemon cannot grow this without bound.
+    for _k in [_k for _k in _REGIME_ACTED if _k[0] != trade_date]:
+        _REGIME_ACTED.discard(_k)
+
     scale_out_actions = []
     
     for pos in positions:
@@ -1413,6 +1422,25 @@ def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, f
         )
         
         if result.get("action") == "SCALE_OUT":
+            # A REGIME trim must earn its place; a LOSS cut is a stop-like rule
+            # and passes untouched. See control/swing_regime_policy.py.
+            if "regime" in (result.get("reason") or "").lower():
+                from config import cfg, cfg_float
+                from control.swing_regime_policy import regime_scale_out_allowed
+                key = (trade_date, sym, current_regime)
+                verdict = regime_scale_out_allowed(
+                    gain_r=float(result.get("gain_r") or 0.0),
+                    regime=current_regime,
+                    already_acted=key in _REGIME_ACTED,
+                    min_r=cfg_float("swing_regime_min_r_to_trim", 0.5))
+                if not verdict.allow:
+                    logger.info(f"  scale-out held: {sym} -- {verdict.reason}")
+                    continue
+                _REGIME_ACTED.add(key)
+                if cfg("swing_regime_action_mode", "log") != "act":
+                    logger.info(f"  [LOG ONLY] scale-out {sym} -- {verdict.reason} "
+                                f"({result.get('detail')})")
+                    continue
             # Add execution context
             result["symbol"] = sym
             result["ltp"] = ltp
@@ -1550,7 +1578,7 @@ def execute_scale_out_actions(sb, actions: list[dict], trade_date: str, dry_run:
                 sb.table("open_positions").update(update_data).eq("id", pos["id"]).execute()
                 
                 # Also update paper broker
-                from execution.paper_broker import paper_broker
+                from execution import paper_broker
                 paper_broker.close_partial(sym, qty, ltp, f"SCALE_OUT: {reason}")
                 
                 results.append({
