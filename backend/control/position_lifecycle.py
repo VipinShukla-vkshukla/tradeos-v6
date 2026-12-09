@@ -1367,6 +1367,18 @@ def evaluate_scale_out(pos: dict, ltp: float, regime: str = "NEUTRAL",
 _REGIME_ACTED: set[tuple] = set()
 
 
+def _episode_handled(pos: dict, trade_date: str) -> bool:
+    """
+    Does a RESTART still remember that this position was trimmed today?
+
+    partial_booked_at is written whenever a partial books, so the answer
+    survives a process restart without a new column or a migration. The
+    in-memory set still catches a repeat inside one cycle, before the DB write
+    has landed.
+    """
+    return str(pos.get("partial_booked_at") or "")[:10] == trade_date
+
+
 def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, float],
                                   trade_date: str) -> list[dict]:
     """
@@ -1431,7 +1443,8 @@ def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, f
                 verdict = regime_scale_out_allowed(
                     gain_r=float(result.get("gain_r") or 0.0),
                     regime=current_regime,
-                    already_acted=key in _REGIME_ACTED,
+                    already_acted=(key in _REGIME_ACTED
+                                   or _episode_handled(pos, trade_date)),
                     min_r=cfg_float("swing_regime_min_r_to_trim", 0.5))
                 if not verdict.allow:
                     logger.info(f"  scale-out held: {sym} -- {verdict.reason}")
@@ -1443,8 +1456,10 @@ def check_swing_regime_scale_outs(sb, positions: list[dict], prices: dict[str, f
                     gain_r = float(result.get("gain_r") or 0.0)
                     entry = float(pos.get("entry_price") or 0)
                     sl = float(pos.get("active_sl") or pos.get("planned_stop") or 0)
-                    if gain_r >= 0 and entry and sl and sl < entry:
-                        _patch_position(sb, pos, {"active_sl": round(entry, 2)})
+                    if (gain_r >= 0 and entry and sl and sl < entry
+                            and not pos.get("breakeven_moved")):
+                        _patch_position(sb, pos, {"active_sl": round(entry, 2),
+                                                  "breakeven_moved": True})
                         logger.info(f"  stop tightened to breakeven: {sym} "
                                     f"{sl:.2f} -> {entry:.2f}")
                     continue

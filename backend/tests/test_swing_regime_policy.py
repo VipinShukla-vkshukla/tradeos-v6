@@ -62,3 +62,11 @@ def test_a_non_regime_day_does_not_block_the_loss_rule():
 
 def test_a_missing_regime_is_neutral():
     assert ok(gain_r=-0.5, regime="", already_acted=False).allow
+
+
+def test_a_restart_remembers_todays_trim_from_the_position_row():
+    """Episode memory survives a restart: partial_booked_at is persisted."""
+    from control.position_lifecycle import _episode_handled
+    assert _episode_handled({"partial_booked_at": "2026-12-10T11:02:00+05:30"}, "2026-12-10")
+    assert not _episode_handled({"partial_booked_at": "2026-12-09T15:02:00+05:30"}, "2026-12-10")
+    assert not _episode_handled({}, "2026-12-10")
