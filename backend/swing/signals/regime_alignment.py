@@ -33,13 +33,9 @@ from swing.signals.engine_registry import (
 
 # Swing regimes (from market_regime table): TRENDING, RISK_ON, NEUTRAL, RECOVERING, RISK_OFF
 # Intraday regimes (from intraday/market_context): RISK_ON, NEUTRAL, CAUTION, RISK_OFF
-
-INTRADAY_TO_SWING_REGIME = {
-    "RISK_ON": "RISK_ON",
-    "NEUTRAL": "NEUTRAL", 
-    "CAUTION": "RECOVERING",
-    "RISK_OFF": "RISK_OFF",
-}
+# The mapping itself lives in engine_registry and is imported above. A second
+# copy here shadowed it -- two dicts that happened to agree, which is exactly
+# how the same word gets two answers after one edit.
 
 SWING_TO_INTRADAY_REGIME = {
     "TRENDING": "RISK_ON",
