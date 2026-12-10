@@ -126,6 +126,7 @@ MODULES = [
     ("paper broker partial exit (scale-out)", "tests.test_paper_close_partial"),
     ("flat position lifecycle (zero-qty rows must not stay open)",
      "tests.test_flat_position_lifecycle"),
+    ("intraday candidates read is TTL-cached", "tests.test_candidates_cache"),
     ("macro domestic NULL columns", "tests.test_macro_domestic_defaults"),
     ("weekly_review show_open", "tests.test_weekly_review_show_open"),
     ("SDN breakdown retest", "tests.test_sdn_breakdown_retest"),

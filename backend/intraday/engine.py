@@ -741,10 +741,27 @@ class IntradayEngine:
         }
 
         try:
-            latest = db_retry(
-                lambda: (self.sb.table("signal_output_daily").select("date")
-                            .order("date", desc=True).limit(1).execute().data or []),
-                what="swing candidates")
+            # CANDIDATES ARE EFFECTIVELY IMMUTABLE DURING A SESSION.
+            #
+            # This read runs on the 300 s slow timer and pulls today's
+            # signal_output_daily twice each time: a date probe, then every
+            # column of every plan. The plans are written by the evening
+            # snapshot; nothing in the intraday process writes them. A bounded
+            # TTL is the conservative form of that observation: another
+            # process CAN update rows mid-session (outcomes, final_snapshot),
+            # so the daemon re-reads at least every ttl seconds rather than
+            # caching for the whole session. intraday_candidates_cache_ttl_s=0
+            # restores the old read-every-tick behaviour exactly.
+            ttl = cfg_int("intraday_candidates_cache_ttl_s", 1800)
+            cached_at = getattr(self, "_candidates_cached_at", None)
+            reuse = (cached_at is not None and ttl > 0
+                     and time.monotonic() - cached_at < ttl)
+            latest = None
+            if not reuse:
+                latest = db_retry(
+                    lambda: (self.sb.table("signal_output_daily").select("date")
+                                .order("date", desc=True).limit(1).execute().data or []),
+                    what="swing candidates")
             if latest:
                 rows = db_retry(
                     lambda: (self.sb.table("signal_output_daily").select("*")
@@ -779,6 +796,8 @@ class IntradayEngine:
                                 f"streaming the top {cap} by score")
                     keep = keep[:cap]
                 self.candidates = keep
+            if not reuse:
+                self._candidates_cached_at = time.monotonic()
         except Exception as e:
             logger.warning(f"  engine: candidate load failed — {e}")
             self.candidates = []
