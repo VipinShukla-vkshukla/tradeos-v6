@@ -285,3 +285,153 @@ def test_allocation_decisions_date_column_exists_in_its_migration():
     assert re.search(rf"\b{re.escape(col)}\b", sql), (
         f"local_cache syncs allocation_decisions by '{col}', which the "
         f"migration does not define")
+
+
+class _MutableQuery:
+    """PostgREST-faithful enough to prove update visibility: honours
+    eq/gt/gte/in, order, range and mutates rows on update()."""
+
+    def __init__(self, rows):
+        self._rows = rows
+        self._filters = []
+        self._order = []
+        self._range = None
+        self._payload = None
+        self._write = None
+
+    def select(self, *a, **k):
+        return self
+
+    def eq(self, col, val):
+        self._filters.append(("eq", col, val))
+        return self
+
+    def gt(self, col, val):
+        self._filters.append(("gt", col, val))
+        return self
+
+    def gte(self, col, val):
+        self._filters.append(("gte", col, val))
+        return self
+
+    def in_(self, col, vals):
+        self._filters.append(("in", col, vals))
+        return self
+
+    def order(self, col, desc=False):
+        self._order.append((col, desc))
+        return self
+
+    def range(self, a, b):
+        self._range = (a, b)
+        return self
+
+    def limit(self, n):
+        self._range = (0, n - 1)
+        return self
+
+    def update(self, payload):
+        self._payload, self._write = payload, "update"
+        return self
+
+    def insert(self, payload):
+        self._payload, self._write = payload, "insert"
+        return self
+
+    @staticmethod
+    def _coerce(val, sample):
+        # The watermark is stored as text ("1"); PostgREST compares it as a
+        # query string, so coerce to the row's own type before comparing.
+        if sample is None:
+            return val
+        try:
+            return type(sample)(val)
+        except Exception:
+            return val
+
+    def _matching(self):
+        out = list(self._rows)
+        for op, col, val in self._filters:
+            if op == "eq":
+                out = [r for r in out if r.get(col) == val]
+            elif op == "gt":
+                out = [r for r in out
+                       if r.get(col) is not None and r.get(col) > self._coerce(val, r.get(col))]
+            elif op == "gte":
+                out = [r for r in out
+                       if r.get(col) is not None and r.get(col) >= self._coerce(val, r.get(col))]
+            elif op == "in":
+                out = [r for r in out if r.get(col) in val]
+        for col, desc in reversed(self._order):
+            out.sort(key=lambda r: r.get(col), reverse=desc)
+        return out
+
+    def execute(self):
+        if self._write == "update":
+            for r in self._matching():
+                r.update(self._payload)
+            payload, self._write = self._payload, None
+            class _R:
+                data = [payload]
+            return _R()
+        if self._write == "insert":
+            self._rows.append(self._payload)
+            payload, self._write = self._payload, None
+            class _R:
+                data = [payload]
+            return _R()
+        rows = self._matching()
+        if self._range is not None:
+            rows = rows[self._range[0]:self._range[1] + 1]
+        class _R:
+            data = rows
+            count = None
+        return _R()
+
+
+class _MutableFakeSB:
+    def __init__(self, rows_by_table):
+        self._rows_by_table = rows_by_table
+
+    def table(self, name):
+        return _MutableQuery(self._rows_by_table.setdefault(name, []))
+
+
+def test_append_table_update_is_visible_after_write():
+    """Step 19 updates ai_conviction_reason on EXISTING signal_log rows.
+
+    The append cache syncs by id watermark, so before the fix the pre-update
+    row stayed cached forever and C14 reported "0/N BUY signals enriched"
+    minutes after the enrichment had committed (2026-12-09 and 2026-12-04).
+    """
+    os.environ["TRADEOS_LOCAL_CACHE"] = "1"
+    today = lc._today()
+    fake = _MutableFakeSB({"signal_log": [
+        {"id": 1, "date": today, "symbol": "AAA", "ai_conviction_reason": None},
+    ]})
+    orig = lc._real_sb
+    lc._real_sb = lambda: fake
+    lc._invalidate_flag_cache()
+    try:
+        c = lc._conn_get()
+        c.execute("DELETE FROM cache_blob WHERE table_name='signal_log'")
+        c.commit()
+
+        cc = lc.CachedClient(fake)
+        # Prime the cache the way any pre-enrichment read does.
+        r1 = cc.table("signal_log").select("*").eq("date", today).execute()
+        assert r1.data[0]["ai_conviction_reason"] is None
+
+        # The enrichment write: same row id, new column value.
+        cc.table("signal_log").update({"ai_conviction_reason": "thesis"}).eq("id", 1).execute()
+
+        # The next reader must see the update, not the cached pre-update row.
+        r2 = cc.table("signal_log").select("*").eq("date", today).execute()
+        assert r2.data[0]["ai_conviction_reason"] == "thesis"
+    finally:
+        lc._real_sb = orig
+        os.environ.pop("TRADEOS_LOCAL_CACHE", None)
+        lc._invalidate_flag_cache()
+        c = lc._conn_get()
+        c.execute("DELETE FROM cache_blob WHERE table_name='signal_log'")
+        c.commit()

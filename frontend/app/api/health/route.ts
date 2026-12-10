@@ -386,8 +386,13 @@ export async function GET() {
         const bothPaper =
           String(C['swing_trading_mode'] ?? 'PAPER').toUpperCase() === 'PAPER' &&
           String(C['intraday_trading_mode'] ?? 'PAPER').toUpperCase() === 'PAPER';
+        // In paper mode a sizing mismatch cannot reject an order, and paper
+        // positions do not consume broker cash at all, so the broker figure is
+        // not evidence of anything actionable there: INFO regardless of the
+        // measured severity. Live mode keeps the measured severity, and
+        // UNKNOWN stays INFO in both (no opinion is not a measured bad value).
         const severity: Sev = bothPaper
-          ? (s.severity === 'UNKNOWN' ? 'INFO' : s.severity)
+          ? 'INFO'
           : stale
             ? 'WARN'
             : s.severity === 'UNKNOWN' ? 'INFO' : s.severity;

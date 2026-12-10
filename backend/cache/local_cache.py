@@ -536,9 +536,19 @@ class _Builder:
         try:
             c = _conn_get()
             kind = ALLOWED.get(self._table)
-            if kind == "append":
-                # keep rows+watermark so next read does an incremental sync
+            if kind == "append" and self._method == "insert":
+                # A pure insert only adds rows past the watermark, so keep
+                # rows+watermark and let the next read sync incrementally.
                 c.execute("UPDATE cache_blob SET synced_at=0 WHERE table_name=?", (self._table,))
+            elif kind == "append":
+                # update/upsert/delete can change EXISTING rows, and an
+                # id-watermark sync never re-reads those: it only asks for
+                # id > watermark. Keeping the watermark is how signal_log's
+                # pre-enrichment rows survived step 19's ai_conviction_reason
+                # update and made C14 report 0/N enriched. Drop the watermark
+                # so the next read re-pulls the date window and merges by id.
+                c.execute("UPDATE cache_blob SET synced_at=0, watermark=NULL WHERE table_name=?",
+                          (self._table,))
             else:
                 c.execute("DELETE FROM cache_blob WHERE table_name=?", (self._table,))
             c.commit()
