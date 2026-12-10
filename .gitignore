@@ -25,6 +25,7 @@ credentials/
 # Data and models
 backend/data/
 backend/logs/
+logs/
 backend/models/
 
 # IDE
