@@ -158,13 +158,17 @@ def _openai_compat_once(client, model: str, prompt: str, max_tokens: int,
         finish_reason = getattr(choice, "finish_reason", None)
         if finish_reason == "length":
             used = getattr(getattr(resp, "usage", None), "completion_tokens", "?")
-            logger.warning(
-                f"  {name}/{model} stopped at the token limit "
+            # RAISE, don't return the truncated text. Every caller of this
+            # function expects a complete answer (most parse it as JSON), and a
+            # half-written response can only fail later with a confusing
+            # "Expecting ',' delimiter" from a parser that has no idea the
+            # model was cut off. Raising here lets _raw_completion_for try the
+            # next model / provider, which is the only recovery that can
+            # actually produce a complete answer.
+            raise RuntimeError(
+                f"{name}/{model} response truncated at the token limit "
                 f"(finish_reason=length, completion_tokens={used}, "
-                f"max_tokens={max_tokens}) — the response is incomplete. "
-                f"Raising max_tokens only helps if the model honours it; "
-                f"otherwise the request has to be split."
-            )
+                f"max_tokens={max_tokens})")
         text = (choice.message.content or "").strip()
         if not text:
             raise RuntimeError(f"{name}/{model} returned empty content")

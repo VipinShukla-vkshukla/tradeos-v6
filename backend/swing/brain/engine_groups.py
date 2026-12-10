@@ -275,7 +275,7 @@ def optimize_group_params(group: str, regime: str = None) -> dict:
 
 def get_intra_group_correlation(group: str, days: int = 60) -> dict:
     """Calculate correlation matrix for engines in a group."""
-    from config import get_supabase
+    from config import get_supabase, db_retry
     from swing.signals.engine_registry import INTRADAY_ENGINES
     sb = get_supabase()
     engines = ENGINE_GROUPS.get(group, {}).get("engines", [])
@@ -293,11 +293,12 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
             # Intraday: use intraday_setups
             # Time window (days=60) already bounds the result set. No artificial
             # limit — we need every row for an accurate correlation coefficient.
-            rows = fetch_all(lambda: sb.table("intraday_setups")
+            rows = db_retry(lambda: fetch_all(lambda: sb.table("intraday_setups")
                       .select("trade_date,outcome_pct")
                       .eq("strategy", engine)
                       .gte("trade_date", str(start_date))
-                      .lte("trade_date", str(end_date)))
+                      .lte("trade_date", str(end_date))),
+                      what=f"{engine} correlation")
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_pct") is not None:
@@ -307,11 +308,12 @@ def get_intra_group_correlation(group: str, days: int = 60) -> dict:
             # `strategy` is the engine column on signal_output_daily
             # (strategy_source is never-populated — see allocation/scoring.py line 908-909)
             # Time window already bounds the result set. No artificial limit.
-            rows = fetch_all(lambda: sb.table("signal_output_daily")
+            rows = db_retry(lambda: fetch_all(lambda: sb.table("signal_output_daily")
                       .select("date,outcome_return_pct")
                       .eq("strategy", engine)
                       .gte("date", str(start_date))
-                      .lte("date", str(end_date)), order_by="symbol,date")
+                      .lte("date", str(end_date)), order_by="symbol,date"),
+                      what=f"{engine} correlation")
             daily = defaultdict(list)
             for r in rows:
                 if r.get("outcome_return_pct") is not None:

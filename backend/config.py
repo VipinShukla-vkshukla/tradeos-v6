@@ -318,6 +318,54 @@ def get_supabase():
         return get_real_supabase()
 
 
+# ── Transient Supabase transport retry ─────────────────────────────────────
+#
+# Supabase/PostgREST connections drop under load ("Server disconnected",
+# "ConnectionTerminated", HTTP/2 protocol errors). The daemon's reads are
+# single-shot today, so one dropped stream logs a warning and the caller
+# silently continues with an EMPTY list. For open positions that means the exit
+# ladder watches nothing; for pending entries it can re-submit an entry whose
+# row it could not read. Both are a recoverable network blip becoming a trading
+# decision, so the reads that drive trading retry a couple of times first.
+_TRANSIENT_DB_MARKERS = (
+    "server disconnected", "connectionterminated", "connection terminated",
+    "remote protocol", "protocol_error", "connection reset",
+    "connection aborted", "server closed the connection",
+    "temporarily unavailable", "network is unreachable", "timed out",
+)
+
+
+def db_retry(fn, *, attempts: int = 3, base_delay: float = 0.5,
+             what: str = "supabase"):
+    """
+    Run ONE Supabase call with bounded retry on transient transport errors.
+
+    `fn` must be a zero-argument callable that re-issues the whole query
+    (a query object is single-use, so passing one is not retryable).
+
+    Non-transient errors (bad SQL, missing column, auth) are raised
+    immediately: a retry cannot fix them and would only delay the loud failure.
+    """
+    import time as _time
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            return fn()
+        except Exception as e:
+            msg = str(e).lower()
+            transient = (isinstance(e, (ConnectionError, TimeoutError))
+                         or any(k in msg for k in _TRANSIENT_DB_MARKERS))
+            if not transient or i >= attempts - 1:
+                raise
+            last = e
+            delay = base_delay * (2 ** i)
+            logger.warning(f"  {what}: transient DB error ({e}) — retrying "
+                           f"in {delay:.1f}s ({i + 1}/{attempts - 1})")
+            _time.sleep(delay)
+    if last:
+        raise last
+
+
 # ── Total capital — Supabase first, .env second, fallback last ──
 def _load_total_capital() -> float:
     """

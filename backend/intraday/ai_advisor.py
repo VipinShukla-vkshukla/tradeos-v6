@@ -149,7 +149,26 @@ def _call_ai(payload: str) -> dict | None:
             t = t.split("```")[1]
             t = t[4:] if t.lower().startswith("json") else t
         i, j = t.find("{"), t.rfind("}")
-        return json.loads(t[i:j + 1]) if i >= 0 and j > i else None
+        if i < 0 or j <= i:
+            return None
+        raw = t[i:j + 1]
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            # Same two-stage repair the market-intelligence parser already
+            # uses: close a truncated tail, then hand truly malformed shapes
+            # to json_repair (soft dependency). One implementation, both
+            # readers, so a shape one can parse the other cannot is not a
+            # difference in recovery luck.
+            from ai.market_intelligence_engine import (
+                _close_truncated_json, _repair_with_json_repair)
+            fixed = _close_truncated_json(raw)
+            if fixed:
+                try:
+                    return json.loads(fixed)
+                except json.JSONDecodeError:
+                    pass
+            return _repair_with_json_repair(raw)
     except Exception as e:
         logger.warning(f"  intraday AI call failed: {e}")
         return None

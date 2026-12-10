@@ -38,7 +38,7 @@ from control.exit_rules import EXIT_ACTIONS_SELL
 
 DAEMON_EXIT_ACTIONS = EXIT_ACTIONS_SELL + ("EXIT_SQUAREOFF",)
 from config import (IST, get_supabase, cfg, cfg_bool, cfg_int, cfg_float,
-                    today_ist, fetch_all)
+                    today_ist, fetch_all, db_retry)
 from swing.compute.swap_recommendations import (generate_swap_proposals,
                                                 SwapProposalStore)
 from swing.compute.portfolio_reoptimizer import reoptimize_portfolio
@@ -673,7 +673,9 @@ class IntradayEngine:
         # trusted: if it drops every row, say so loudly and fall back to
         # watching everything, because over-watching is recoverable and
         # silently watching nothing is not.
-        all_rows = self.sb.table("open_positions").select("*").execute().data or []
+        all_rows = db_retry(
+            lambda: self.sb.table("open_positions").select("*").execute().data or [],
+            what="open positions")
         active = [r for r in all_rows if (r.get("status") or "").upper() == "ACTIVE"]
         if all_rows and not active:
             logger.error(
@@ -682,6 +684,28 @@ class IntradayEngine:
                 f"Watching all of them rather than silently monitoring nothing."
             )
             active = all_rows
+        # A ZERO-QUANTITY ACTIVE ROW IS NOT AN OPEN POSITION.
+        #
+        # A partial exit that sells the last share used to leave status ACTIVE
+        # with current_qty/actual_qty=0. load_state() then watched it like any
+        # other holding, the exit ladder re-derived the same EXIT_STOP on every
+        # guard cycle (every few seconds, all session), and _auto_exit refused
+        # it because qty<=0 — so nothing could ever clear it. On 2026-12-10 one
+        # session produced 9,754 EXIT_STOP lines for five such rows. Worse than
+        # the noise: the row counts as "held", consumes a swing slot, and blocks
+        # re-entry into that name. Excluded here so no reader sees it as open;
+        # the row itself still needs closing (paper) or reconciling (live).
+        flat = [r for r in active
+                if int(r.get("current_qty") or r.get("actual_qty") or 0) <= 0]
+        if flat:
+            syms = sorted({r.get("symbol") for r in flat if r.get("symbol")})
+            logger.error(
+                f"  engine: {len(flat)} ACTIVE position(s) with ZERO quantity "
+                f"({', '.join(syms)}) — excluded from the watch list. A flat row "
+                f"left ACTIVE makes the exit ladder re-fire on it forever; close "
+                f"it (paper) or reconcile it (live).")
+            active = [r for r in active
+                      if int(r.get("current_qty") or r.get("actual_qty") or 0) > 0]
         self.positions = active
 
         # Rebuild the pending-fill guard from the DB, not just from memory —
@@ -717,11 +741,15 @@ class IntradayEngine:
         }
 
         try:
-            latest = (self.sb.table("signal_output_daily").select("date")
-                        .order("date", desc=True).limit(1).execute().data or [])
+            latest = db_retry(
+                lambda: (self.sb.table("signal_output_daily").select("date")
+                            .order("date", desc=True).limit(1).execute().data or []),
+                what="swing candidates")
             if latest:
-                rows = (self.sb.table("signal_output_daily").select("*")
-                          .eq("date", latest[0]["date"]).execute().data or [])
+                rows = db_retry(
+                    lambda: (self.sb.table("signal_output_daily").select("*")
+                                .eq("date", latest[0]["date"]).execute().data or []),
+                    what="swing candidates")
                 # Filter on what the plan SAYS TO DO, not on an AI label.
                 #
                 # This used to keep only ai_tier in {TIER_1, TIER_2}. That set
@@ -2495,6 +2523,23 @@ class IntradayEngine:
             if not sym or not ltp:
                 continue
 
+            # Second line of defence behind load_state()'s own filter: a row
+            # with nothing left to sell can never produce a meaningful exit.
+            # Without this the ladder returns EXIT_STOP every cycle forever
+            # (and the notifier says "Exit all 0") while _auto_exit refuses to
+            # act on qty<=0, so the position can never clear itself.
+            if int(p.get("current_qty") or p.get("actual_qty") or 0) <= 0:
+                warned = getattr(self, "_zero_qty_warned", None)
+                if warned is None:
+                    warned = self._zero_qty_warned = set()
+                if sym not in warned:
+                    warned.add(sym)
+                    logger.error(
+                        f"  {sym}: ACTIVE position with ZERO quantity skipped by "
+                        f"the exit ladder — nothing to sell. The row must be "
+                        f"closed or reconciled, not watched.")
+                continue
+
             # SESSIONS, NOT CALENDAR DAYS — 18-Aug-2026. This read
             # `(datetime.now(IST).date() - entry_date).days`, while the
             # pipeline's caller of the same function counted trading sessions.
@@ -2539,19 +2584,33 @@ class IntradayEngine:
                 # ── Scale-out check: partial exit on regime deterioration ──
                 # Only for SWING positions. Reuses evaluate_scale_out() which
                 # checks regime deterioration, losing positions, and MTF conflict.
+                # Only ONE regime trim per position per session.
+                #
+                # Without this the 15s guard re-derives the same SCALE_OUT
+                # every few seconds while the regime stays bad, each one
+                # halving what is left: on 2026-12-10 LAURUSLABS went
+                # 9→5→3→2→1→0 in 35 seconds and five other names did the
+                # same. That is a full exit executed as six partials at six
+                # prices, and until the flat-row fix it also left the row
+                # ACTIVE at zero. partial_booked_at is the same persisted
+                # episode memory check_swing_regime_scale_outs() already
+                # uses, so a restart does not repeat the trim either.
                 try:
                     from control.position_lifecycle import evaluate_scale_out
                     from config import capital_for
-                    regime = (self._policy or {}).get("_current_regime") or "NEUTRAL"
-                    recent_regimes = [r.get("computed_regime") or r.get("regime")
-                                      for r in (getattr(self, "_regime_history", []) or [])[:5]]
-                    so_d = evaluate_scale_out(
-                        p, float(ltp), regime=regime,
-                        total_capital=capital_for(p.get("framework", "SWING")),
-                        available_cash=capital_for(p.get("framework", "SWING")),
-                        regime_history=getattr(self, "_regime_history", []))
-                    if so_d["action"] == "SCALE_OUT":
-                        actions.append({"position": p, "decision": so_d, "ltp": float(ltp)})
+                    if self._scale_out_episode_done(p):
+                        pass
+                    else:
+                        regime = (self._policy or {}).get("_current_regime") or "NEUTRAL"
+                        recent_regimes = [r.get("computed_regime") or r.get("regime")
+                                          for r in (getattr(self, "_regime_history", []) or [])[:5]]
+                        so_d = evaluate_scale_out(
+                            p, float(ltp), regime=regime,
+                            total_capital=capital_for(p.get("framework", "SWING")),
+                            available_cash=capital_for(p.get("framework", "SWING")),
+                            regime_history=getattr(self, "_regime_history", []))
+                        if so_d["action"] == "SCALE_OUT":
+                            actions.append({"position": p, "decision": so_d, "ltp": float(ltp)})
                 except Exception as e:
                     logger.debug(f"  {p.get('symbol')}: scale-out check skipped — {e}")
             # LIVE METRICS ON EVERY CYCLE, INCLUDING WHEN NOTHING IS TO BE DONE.
@@ -3484,12 +3543,16 @@ class IntradayEngine:
                                     "kite_qty": max(0, left),
                                     "partial_booked_qty": int(p.get("partial_booked_qty") or 0) + scale_out_qty,
                                     "partial_booked_price": ltp,
+                                    "partial_booked_at": datetime.now(IST).isoformat(),
                                     "updated_at": datetime.now(IST).isoformat(),
                                 }
                                 if d.get("new_sl"):
                                     upd["active_sl"] = d["new_sl"]
                                 self._update_position(p, upd)
                                 p.update(upd)
+                                self._record_scale_out(p)
+                                if left <= 0:
+                                    self._finalize_flat_remainder(p, d, ltp)
                                 logger.info(f"  {p['symbol']}: SCALE_OUT {scale_out_qty} shares, "
                                            f"remaining {left}")
                                 self._session_scale_outs += 1
@@ -3505,13 +3568,18 @@ class IntradayEngine:
                                 "kite_qty": max(0, left),
                                 "partial_booked_qty": int(p.get("partial_booked_qty") or 0) + scale_out_qty,
                                 "partial_booked_price": ltp,
+                                "partial_booked_at": datetime.now(IST).isoformat(),
                                 "updated_at": datetime.now(IST).isoformat(),
                             }
                             if d.get("new_sl"):
                                 upd["active_sl"] = d["new_sl"]
                             self._update_position(p, upd)
                             p.update(upd)
-                            self.load_state()
+                            self._record_scale_out(p)
+                            if left <= 0:
+                                self._finalize_flat_remainder(p, d, ltp)
+                            else:
+                                self.load_state()
                             self._session_scale_outs += 1
                             self._cycle_scale_outs += 1
                             logger.info(f"  {p['symbol']}: SCALE_OUT {scale_out_qty} shares (paper), "
@@ -3615,6 +3683,7 @@ class IntradayEngine:
                         "kite_qty": max(0, left),
                         "partial_booked_qty": int(p.get("partial_booked_qty") or 0) + qty,
                         "partial_booked_price": ltp,
+                        "partial_booked_at": datetime.now(IST).isoformat(),
                     }
                     # The partial carries the stop to breakeven with it. This was
                     # dropped on the PAPER path only, so a paper position booked
@@ -3627,7 +3696,10 @@ class IntradayEngine:
                     self._update_position(p, upd)
                 except Exception as e:
                     logger.warning(f"  paper partial failed for {p['symbol']}: {e}")
-            self.load_state()
+            if left <= 0:
+                self._finalize_flat_remainder(p, d, ltp)
+            else:
+                self.load_state()
             return
         # Marketable limit: priced through the bid so it fills like a market
         # order without accepting an unbounded price in a thin book.
@@ -3737,18 +3809,96 @@ class IntradayEngine:
                         "kite_qty": max(0, left),
                         "partial_booked_qty": int(p.get("partial_booked_qty") or 0) + qty,
                         "partial_booked_price": limit,
+                        "partial_booked_at": datetime.now(IST).isoformat(),
                     }
                     if d.get("new_sl"):
                         upd["active_sl"] = d["new_sl"]
                 upd["updated_at"] = datetime.now(IST).isoformat()
                 self._update_position(p, upd)
-                self.load_state()
+                if not d["action"].startswith("EXIT") and left <= 0:
+                    self._finalize_flat_remainder(p, d, ltp)
+                else:
+                    self.load_state()
             except Exception as e:
                 # A recorded sale that cannot be persisted is the dangerous case,
                 # so this is an error rather than a debug line.
                 logger.error(f"  {p['symbol']}: SOLD {qty} but could not update the "
                              f"position row — {e}. It may be re-sold on the next "
                              f"cycle. Reconcile against the broker now.")
+
+    def _scale_out_episode_done(self, p: dict) -> bool:
+        """Has this position already been regime-trimmed today?
+
+        Day-scoped, matching check_swing_regime_scale_outs()'s own
+        `_REGIME_ACTED`/`_episode_handled` memory. The in-memory set catches
+        a repeat before the DB write lands; `partial_booked_at` makes the
+        answer survive a restart.
+        """
+        today = datetime.now(IST).date().isoformat()
+        acted = getattr(self, "_scale_out_acted", None)
+        if acted is None:
+            acted = self._scale_out_acted = set()
+        for k in [k for k in acted if k[0] != today]:
+            acted.discard(k)
+        return ((today, p.get("symbol")) in acted
+                or str(p.get("partial_booked_at") or "")[:10] == today)
+
+    def _record_scale_out(self, p: dict) -> None:
+        """Mark today's trim so the next guard cycle cannot repeat it."""
+        today = datetime.now(IST).date().isoformat()
+        acted = getattr(self, "_scale_out_acted", None)
+        if acted is None:
+            acted = self._scale_out_acted = set()
+        acted.add((today, p.get("symbol")))
+
+    def _finalize_flat_remainder(self, p: dict, d: dict, ltp: float) -> None:
+        """
+        A partial that sells the LAST share is a full exit, and must be
+        recorded as one.
+
+        THE DEFECT THIS CLOSES (2026-12-10): the SCALE_OUT and BOOK_PARTIAL
+        branches shrink current_qty/actual_qty/kite_qty but never look at what
+        is left. When a position was scaled down to zero the row stayed
+        status='ACTIVE', so the next guard cycle still watched it, the exit
+        ladder still saw ltp<=sl, and _auto_exit refused it on qty<=0. That
+        loop cannot terminate by itself: 9,754 EXIT_STOP lines in one session
+        for five rows, plus an "Exit all 0" alert every fifteen minutes, plus
+        a phantom "held" slot blocking re-entry into the name.
+
+        It only surfaced after 6e62367 added paper_broker.close_partial:
+        before that every scale-out raised AttributeError and no quantity ever
+        moved. The first session the partial could execute drained eleven
+        positions to zero in ~90 minutes.
+
+        Paper has no broker to notice the row is gone, so it is closed through
+        close_position() like any other exit (booked partials folded into the
+        outcome). Live mirrors the full-exit branch: zero the quantity and move
+        the row to CLOSING for reconcile to finish.
+        """
+        sym = p.get("symbol")
+        fw = (p.get("framework") or "SWING").upper()
+        reason = d.get("reason") or "PARTIAL_FINAL"
+        detail = d.get("detail") or ""
+        from execution.gates import is_paper
+        if is_paper(fw) and (p.get("mode") or "").upper() == "PAPER":
+            from execution import paper_broker
+            if not paper_broker.close_position(sym, ltp, reason, detail, self.sb):
+                logger.error(
+                    f"  {sym}: the last share was sold but the paper row could "
+                    f"not be closed — it is ACTIVE at zero quantity and must be "
+                    f"repaired before the next cycle.")
+        else:
+            try:
+                self._update_position(p, {
+                    "current_qty": 0, "status": "CLOSING",
+                    "exit_signal": reason,
+                    "updated_at": datetime.now(IST).isoformat(),
+                })
+            except Exception as e:
+                logger.error(
+                    f"  {sym}: the last share was sold but the row could not "
+                    f"be moved to CLOSING — {e}. It may be re-sold next cycle.")
+        self.load_state()
 
     def _swing_exposure(self):
         """Market-exposure state for swing entries, re-read at most every 300s."""
@@ -4983,8 +5133,10 @@ class IntradayEngine:
         if not cfg_bool("swing_pending_entry_enabled", False):
             return
         try:
-            rows = (self.sb.table("open_positions").select("*")
-                      .eq("status", "PENDING_ENTRY").execute().data or [])
+            rows = db_retry(
+                lambda: (self.sb.table("open_positions").select("*")
+                            .eq("status", "PENDING_ENTRY").execute().data or []),
+                what="pending entries")
         except Exception as e:
             logger.warning(f"  pending entries: could not read PENDING_ENTRY rows — {e}")
             return

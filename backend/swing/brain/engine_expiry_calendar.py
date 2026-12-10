@@ -232,12 +232,15 @@ class EngineExpiryCalendarAgent(EngineAgentBase):
                 "days_to_weekly_expiry": next_weekly["days_to_expiry"] if next_weekly else 999,
                 "is_expiry_week": next_weekly["days_to_expiry"] <= 5 if next_weekly else False,
                 "is_monthly_expiry_week": next_monthly["days_to_expiry"] <= 5 if next_monthly else False,
-                # `timestamp`, not `updated_at`: the table's own schema
-                # (fix_db_schema_v4.sql / fix_remaining_schema.sql) has
-                # timestamp TIMESTAMPTZ DEFAULT NOW() and no updated_at column
-                # at all, so every upsert here failed with PGRST204.
-                "timestamp": datetime.now().isoformat(),
             }
+
+            # `timestamp` is deliberately NOT written. The table's schema
+            # makes it a GENERATED column, so any non-DEFAULT value is
+            # rejected (428C9: "cannot insert a non-DEFAULT value into column
+            # timestamp") and the whole upsert fails. The earlier comment
+            # here claimed it was merely DEFAULT NOW() and wrote it anyway;
+            # that is why this errored twice on 2026-12-10. Postgres fills it
+            # itself.
             
             sb.table("intraday_market_context").upsert(context_data).execute()
             

@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
 from config import (
     get_supabase, today_ist, IST, DRY_RUN,
-    is_kill_switch_active, cfg, cfg_bool, cfg_float, capital_for,
+    is_kill_switch_active, cfg, cfg_bool, cfg_float, capital_for, db_retry,
 )
 
 MARKET_OPEN  = dtime(9, 15)
@@ -86,13 +86,15 @@ def load_candidates(sb, trade_date: str) -> list[dict]:
     inversely-predictive label.
     """
     try:
-        rows = (sb.table("signal_output_daily")
-                  .select("symbol,sector,industry,strategy,current_price,"
-                          "entry_zone_low,entry_zone_high,planned_stop,planned_target,"
-                          "planned_risk_pct,implied_rr,ai_max_chase_pct")
-                  .eq("date", trade_date)
-                  .in_("signal_type", ENTRY_SIGNAL_TYPES)
-                  .execute().data) or []
+        rows = db_retry(
+            lambda: (sb.table("signal_output_daily")
+                       .select("symbol,sector,industry,strategy,current_price,"
+                               "entry_zone_low,entry_zone_high,planned_stop,planned_target,"
+                               "planned_risk_pct,implied_rr,ai_max_chase_pct")
+                       .eq("date", trade_date)
+                       .in_("signal_type", ENTRY_SIGNAL_TYPES)
+                       .execute().data) or [],
+            what="candidates")
         return rows
     except Exception as e:
         logger.warning(f"  candidate load failed: {e}")
@@ -140,7 +142,15 @@ def run(sb=None, trade_date: str | None = None, require_live: bool = True) -> di
 
     logger.info(f"  Candidates: {len(cands)} | live prices: {len(prices)} via {source}")
 
-    open_pos = (sb.table("open_positions").select("*").eq("status", "ACTIVE").execute().data) or []
+    # Only the columns decide()->check_new_entry() actually reads (via
+    # portfolio_constraints.summarise_portfolio) plus the symbol the held set
+    # needs. open_positions carries 44+ columns and this read runs on a timer
+    # all session, so fetching the rest is pure egress.
+    open_pos = (sb.table("open_positions")
+                  .select("symbol,sector,industry,invested_value,current_qty,"
+                          "actual_qty,entry_price,active_sl,planned_stop,"
+                          "current_price")
+                  .eq("status", "ACTIVE").execute().data) or []
     held     = {p["symbol"] for p in open_pos}
     regime   = "NEUTRAL"
     try:
