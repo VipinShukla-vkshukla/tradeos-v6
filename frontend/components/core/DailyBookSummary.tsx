@@ -28,6 +28,7 @@
 import { useEffect, useState } from 'react';
 import { queries } from '@/lib/supabase';
 import { formatCurrency } from '@/lib/formatters';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import type { OpenPosition, ClosedPosition } from '@/types/database';
 
 type Framework = 'SWING' | 'INTRADAY';
@@ -239,8 +240,8 @@ export function DailyBookSummary() {
     // Positions & P&L tab shows the same data on demand, faster if needed).
     // Combined with the narrow selects above, this is the other half of the
     // egress fix: same accuracy, a third of the poll frequency.
-    const interval = setInterval(load, 180_000);
-    return () => { cancelled = true; clearInterval(interval); };
+    const stopPolling = startVisiblePolling(load, 180_000);
+    return () => { cancelled = true; stopPolling(); };
   }, []);
 
   if (error) {

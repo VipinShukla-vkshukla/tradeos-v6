@@ -18,6 +18,7 @@
 // so a tighter interval was a real egress cost for no real freshness gain.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import Link from 'next/link';
 import { ChevronLeft } from 'lucide-react';
 import { KiteConnect } from '@/components/core/KiteConnect';
@@ -101,8 +102,7 @@ export default function Preflight() {
   // Runs on open — this is the "one click" being no clicks at all.
   useEffect(() => { void run(); }, [run]);
   useEffect(() => {
-    const t = setInterval(() => void run(), 300000);
-    return () => clearInterval(t);
+    return startVisiblePolling(() => void run(), 300000);
   }, [run]);
 
   const grouped = useMemo(() => {

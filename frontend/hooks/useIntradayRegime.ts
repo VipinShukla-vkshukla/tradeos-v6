@@ -12,6 +12,7 @@
 
 import { useEffect, useState } from 'react';
 import { isSupabaseConfigured, queries } from '@/lib/supabase';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import type { IntradayRegimeState } from '@/types/database';
 
 const VALID: IntradayRegimeState[] = ['RISK_ON', 'NEUTRAL', 'CAUTION', 'RISK_OFF'];
@@ -54,8 +55,8 @@ export function useIntradayRegime() {
     };
 
     void check();
-    const t = setInterval(() => void check(), 60_000);
-    return () => { cancelled = true; clearInterval(t); };
+    const stopPolling = startVisiblePolling(() => void check(), 60_000);
+    return () => { cancelled = true; stopPolling(); };
   }, []);
 
   return { intradayRegime, intradayLive };

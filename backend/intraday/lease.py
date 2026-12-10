@@ -117,7 +117,9 @@ def acquire(sb=None) -> LeaseState:
     now = _now()
     am_primary = _is_primary()
     try:
-        rows = (sb.table("intraday_daemon_lease").select("*")
+        # holder/expires_at are the only columns read below — renew() (see its
+        # own select) reads the same two.
+        rows = (sb.table("intraday_daemon_lease").select("holder,expires_at")
                   .eq("id", 1).execute().data or [])
     except Exception as e:
         # No lease table means no coordination is possible. Acting anyway is the

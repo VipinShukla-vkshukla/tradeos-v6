@@ -17,6 +17,7 @@
  */
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import {
   Activity, Bell, ShieldCheck, AlertTriangle, Radio, Clock, Ban,
 } from 'lucide-react';
@@ -138,8 +139,7 @@ export function IntradayTab() {
     // The daemon writes on its own schedule, so poll rather than subscribe —
     // one query every 30s is far cheaper than holding realtime channels open
     // for three low-volume tables.
-    const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
+    return startVisiblePolling(load, 30_000);
   }, [load]);
 
   // ── Liveness ────────────────────────────────────────────────────────────

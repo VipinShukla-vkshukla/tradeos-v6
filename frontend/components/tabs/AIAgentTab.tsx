@@ -14,6 +14,7 @@ import { DataGuard, SkeletonKPI, SkeletonCard } from '@/components/core/DataGuar
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatDate } from '@/lib/formatters';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
   ResponsiveContainer, LineChart, Line, AreaChart, Area
@@ -428,8 +429,7 @@ export function AIAgentTab() {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 60000);
-    return () => clearInterval(interval);
+    return startVisiblePolling(fetchData, 60000);
   }, [fetchData]);
 
   const allAgents = useMemo(() => Object.values(AGENT_GROUPS).flat(), []);

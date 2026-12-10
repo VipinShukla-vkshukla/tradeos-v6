@@ -486,11 +486,17 @@ def backfill_entry_grades(sb, since: str | None = None,
     compute the same grade a full analysis run would have produced.
     SWING only, same scoping choice as the forward-fix in `main()`.
     """
-    trades = fetch_all(lambda: sb.table("closed_positions").select("*")
-                       .is_("entry_grade", "null")
-                       .eq("framework", "SWING"))
-    if since:
-        trades = [t for t in trades if str(t.get("exit_date") or "") >= since]
+    def _build():
+        # `since` is pushed into the query instead of filtering after the
+        # download: closed_positions only grows, and every page of rows
+        # fetched and then discarded is paid for in egress. exit_date IS
+        # NULL rows were excluded by the old Python filter too
+        # (str(None or "") is never >= since), so the result set is identical.
+        q = (sb.table("closed_positions").select("*")
+               .is_("entry_grade", "null")
+               .eq("framework", "SWING"))
+        return q.gte("exit_date", since) if since else q
+    trades = fetch_all(_build)
 
     dist: dict[str, int] = {"A": 0, "B": 0, "C": 0, "D": 0, "F": 0}
     written = 0

@@ -8,6 +8,7 @@ import { useLayoutStore } from '@/store/layoutStore';
 import { isSupabaseConfigured, getSupabaseWarning, queries } from '@/lib/supabase';
 import { KeyboardShortcutsProvider } from '@/hooks/useKeyboardShortcuts';
 import { useIntradayRegime } from '@/hooks/useIntradayRegime';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import type { RegimeState } from '@/types/database';
 
 import { OverviewTab } from '@/components/tabs/OverviewTab';
@@ -97,8 +98,8 @@ export default function Dashboard() {
     };
 
     void check();
-    const t = setInterval(() => void check(), 60_000);
-    return () => { cancelled = true; clearInterval(t); };
+    const stopPolling = startVisiblePolling(() => void check(), 60_000);
+    return () => { cancelled = true; stopPolling(); };
   }, [intradayLive]);
 
   useEffect(() => {

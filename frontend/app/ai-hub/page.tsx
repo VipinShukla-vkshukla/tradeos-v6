@@ -8,6 +8,7 @@ import type { RegimeState } from '@/types/database';
 import { isSupabaseConfigured, getSupabaseWarning, queries } from '@/lib/supabase';
 import { KeyboardShortcutsProvider } from '@/hooks/useKeyboardShortcuts';
 import { useState, useEffect } from 'react';
+import { startVisiblePolling } from '@/lib/visiblePolling';
 import { DevelopmentBanner } from '@/app/page';
 import { AIIntelTab } from '@/components/tabs/AIIntelTab';
 
@@ -38,8 +39,8 @@ export default function AIHubPage() {
     };
 
     void check();
-    const t = setInterval(() => void check(), 60_000);
-    return () => { cancelled = true; clearInterval(t); };
+    const stopPolling = startVisiblePolling(() => void check(), 60_000);
+    return () => { cancelled = true; stopPolling(); };
   }, []);
 
   useEffect(() => {
