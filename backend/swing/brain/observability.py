@@ -216,6 +216,58 @@ def format_agent_result(result: dict, max_items: int = 6,
     return out if len(out) <= max_chars else out[:max_chars - 1] + "…"
 
 
+# Heartbeat status is the base agent's own vocabulary (healthy/degraded/
+# unhealthy), not a run result's (success/dormant/error) -- mapped separately
+# rather than forced through agent_status_emoji, which would render all three
+# as ❔.
+_HEARTBEAT_EMOJI = {"healthy": "✅", "degraded": "⚠️", "unhealthy": "❌"}
+
+
+def format_agent_heartbeat(row: dict) -> str:
+    """One line for an agent_heartbeats row: status, runs, failures, age.
+
+    This is the cumulative view the per-cycle result cannot give: an agent
+    that returned 'success' once but has failed four times in a row is
+    visible here, and so is one that has not run for two days.
+    """
+    status = (row.get("status") or "unknown").lower()
+    emoji = _HEARTBEAT_EMOJI.get(status, "❔")
+    bits = [status]
+    runs = row.get("total_runs")
+    ok = row.get("total_successes")
+    if runs is not None:
+        bits.append(f"runs {ok if ok is not None else '?'}/{runs}")
+    fails = row.get("consecutive_failures") or 0
+    if fails:
+        bits.append(f"fails {fails}")
+    last = row.get("last_run")
+    if last:
+        bits.append(f"last {str(last)[:16].replace('T', ' ')}")
+    err = row.get("last_error")
+    if err:
+        bits.append(f"err={str(err)[:60]}")
+    return f"{emoji} {row.get('agent_name') or '?'}: " + " · ".join(bits)
+
+
+def load_agent_heartbeats(sb=None, limit: int = 40) -> list[dict]:
+    """Read every agent's persisted health, newest activity first.
+
+    Failure is non-fatal: the coordinator's alert is still worth sending
+    without this section, so an unavailable table degrades to [] with a
+    warning rather than aborting the cycle.
+    """
+    try:
+        sb = sb or get_supabase()
+        return (sb.table("agent_heartbeats")
+                  .select("agent_name,status,last_run,last_success,"
+                          "consecutive_failures,total_runs,total_successes,"
+                          "avg_duration_ms,last_error")
+                  .order("agent_name").limit(limit).execute().data or [])
+    except Exception as e:
+        logger.warning(f"agent heartbeats unavailable: {e}")
+        return []
+
+
 
 # ════════════════════════════════════════════════════════════════════════════════
 # AI_CONTEXT PERSISTENCE

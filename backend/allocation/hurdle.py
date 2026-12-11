@@ -483,6 +483,7 @@ def hurdle(bucket: str, slots_left: int, minutes_left: int,
     # one is not.
     floored = False
     bar_before_floor = bar
+    floor_edge = None
     if bar not in (float("inf"), float("-inf")):
         # ── DYNAMIC EDGE FLOOR — decays across the session ──
         # Master toggle alloc_dynamic_edge_floor_enabled (Supabase system_config),
@@ -523,6 +524,7 @@ def hurdle(bucket: str, slots_left: int, minutes_left: int,
         "slots_left": slots_left, "max_slots": max_slots,
         "minutes_left": minutes_left, "framework": framework,
         "absolute_floor_applied": floored,
+        "absolute_floor": None if floor_edge is None else round(floor_edge, 6),
         # The bar the RELATIVE question alone would have set — the percentile
         # of what is arriving, before the absolute capital-protection floor
         # clamps it. Published so a paper book can honour the allocator's

@@ -451,6 +451,23 @@ def test_evening_list_exclusion_reads_the_list_in_force_not_tonights():
 
 
 
+def test_entry_cutoff_boundary_is_exact_and_only_applies_today():
+    """14:30 closes entries; 15:10 must not slip through (the old
+    `hour >= 14 and minute >= 30` let it), and a historical replay is never
+    cut off by the current wall clock."""
+    from datetime import datetime
+    from config import IST
+    from swing.signals.same_day_discovery import _past_entry_cutoff
+
+    today = "2026-12-11"
+    at = lambda h, m: datetime(2026, 12, 11, h, m, tzinfo=IST)
+    assert _past_entry_cutoff(at(14, 29), today) is False
+    assert _past_entry_cutoff(at(14, 30), today) is True
+    assert _past_entry_cutoff(at(15, 10), today) is True
+    assert _past_entry_cutoff(at(17, 0), today) is True
+    assert _past_entry_cutoff(at(17, 0), "2026-08-26") is False
+
+
 TESTS = [
     ("the real context exposes volume_ratio as a method", test_the_real_context_exposes_volume_ratio_as_a_method),
     ("build_live_stock stores a number from the real context", test_build_live_stock_stores_a_number_from_the_real_context),
@@ -476,6 +493,8 @@ TESTS = [
     ("a trigger exception for one symbol does not abort the whole batch",
      test_a_trigger_exception_for_one_symbol_does_not_abort_the_whole_batch),
     ("scan is a no-op when the shadow switch is off", test_scan_is_a_noop_when_shadow_switch_is_off),
+    ("entry cutoff boundary is exact and only applies today",
+     test_entry_cutoff_boundary_is_exact_and_only_applies_today),
 ]
 
 if __name__ == "__main__":

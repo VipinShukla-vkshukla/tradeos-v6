@@ -53,6 +53,7 @@ from swing.brain.engine_kelly_sizing import EngineKellySizingAgent
 from swing.brain.engine_capital_recycling import EngineCapitalRecyclingAgent
 from swing.brain.observability import (
     write_engine_intelligence_context, agent_status_emoji, format_agent_result,
+    format_agent_heartbeat, load_agent_heartbeats,
 )
 
 # ═════════════════════════════════════════════════════════════════════════════════════════
@@ -719,10 +720,34 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
             line += f" — {html.escape(detail, quote=False)}"
         alert_lines.append(line)
 
-    if send_telegram_alert("\n".join(alert_lines)):
-        logger.info("Coordinator alert delivered to Telegram")
+    # Every agent's persisted health, not just the four this cycle ran.
+    # agent_heartbeats is written by EngineAgentBase on every run, so this is
+    # the only place the whole 16-agent continuous set appears in one message.
+    heartbeats = load_agent_heartbeats()
+    if heartbeats:
+        alert_lines.append("")
+        alert_lines.append("📊 <b>AGENT HEARTBEATS (all)</b>")
+        for row in heartbeats:
+            line = format_agent_heartbeat(row)
+            logger.info(f"  heartbeat {line}")
+            alert_lines.append(f"  {html.escape(line, quote=False)}")
+
+    alert_text = "\n".join(alert_lines)
+    try:
+        # The swing alert router, with both channels requested explicitly:
+        # Discord is a real delivery path here, not a Telegram-only message.
+        from alerts.send_alerts import send_message
+        delivered = send_message(alert_text,
+                                 subject_suffix="Engine Coordinator",
+                                 channels="telegram+discord")
+    except Exception as e:
+        logger.warning(f"multi-channel coordinator alert failed ({e}) — "
+                       f"falling back to Telegram")
+        delivered = send_telegram_alert(alert_text)
+    if delivered:
+        logger.info("Coordinator alert delivered (Telegram+Discord)")
     else:
-        logger.warning("Coordinator alert NOT delivered to Telegram")
+        logger.warning("Coordinator alert NOT delivered to any channel")
 
     logger.info(f"Coordinator cycle complete: {applied_count} applied, {rejected_count} rejected")
 

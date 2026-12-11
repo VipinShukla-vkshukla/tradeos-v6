@@ -47,6 +47,10 @@ ALLOWED: dict[str, str] = {
     "swing_same_day_candidates": "append",
     "signal_log": "append",
     "lessons": "snapshot",
+    # Read-heavy analytics (equity curve, post-trade review, ML label
+    # backfill). Append-only by id; a write through this client invalidates
+    # it, and the 300 s sync covers writes from other processes.
+    "closed_positions": "append",
 }
 
 WATERMARK_COL: dict[str, str] = {
@@ -55,6 +59,7 @@ WATERMARK_COL: dict[str, str] = {
     "intraday_broker_log": "id",
     "swing_same_day_candidates": "id",
     "signal_log": "id",
+    "closed_positions": "id",
 }
 
 SNAPSHOT_WINDOW: dict[str, tuple[str, str, int]] = {
@@ -72,6 +77,7 @@ APPEND_DATE_COL: dict[str, str] = {
     "intraday_broker_log": "ts",
     "swing_same_day_candidates": "date",
     "signal_log": "date",
+    "closed_positions": "closed_at",
 }
 APPEND_DATE_WINDOW: dict[str, int] = {
     "intraday_setups": 7,
@@ -79,6 +85,12 @@ APPEND_DATE_WINDOW: dict[str, int] = {
     "intraday_broker_log": 1,
     "swing_same_day_candidates": 1,
     "signal_log": 30,
+    # NOT a 30-day window: closed_positions is read for full-history
+    # analytics, post-trade review and the ML label backfill (180 days).
+    # Caching only a month made those readers silently see a truncated
+    # table -- 295 rows instead of 954 on 11-Dec. The table is small, so
+    # cache all of it; writes through this client still invalidate.
+    "closed_positions": 3650,
 }
 SNAPSHOT_RETRY_SEC = 60
 SNAPSHOT_TTL_SEC = 24 * 3600   # session-long, invalidated on date change

@@ -124,6 +124,18 @@ class EdgePredictor:
             return {"ok": False, "error": "sklearn not installed"}
 
         engines = [engine] if engine else ["ALL"]
+
+        # The label table only ever received INTRADAY rows (see
+        # backfill_labels_from_closed_positions' docstring), so the book-level
+        # model was training on almost nothing. Reconstruct missing labels from
+        # closed positions first; conservative, best-effort, and it never
+        # raises into training.
+        if engine is None:
+            try:
+                from ml.feature_store import backfill_labels_from_closed_positions
+                backfill_labels_from_closed_positions(sb=self.sb)
+            except Exception as e:
+                logger.debug(f"  edge predictor: label backfill skipped: {e}")
         results = {}
 
         for eng in engines:

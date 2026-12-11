@@ -21,6 +21,8 @@ bulky nested payloads that would blow past Telegram's length limit.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 
 def test_status_emoji_distinguishes_dormant_from_failure():
     from swing.brain.observability import agent_status_emoji
@@ -100,6 +102,44 @@ def test_detail_caps_item_count_and_handles_empty_results():
     assert format_agent_result(None) == ""
 
 
+def test_heartbeat_line_shows_cumulative_health_not_just_one_run():
+    from swing.brain.observability import format_agent_heartbeat
+    out = format_agent_heartbeat({
+        "agent_name": "engine_exit_agent", "status": "degraded",
+        "total_runs": 120, "total_successes": 117, "consecutive_failures": 3,
+        "last_run": "2026-12-11T14:32:00", "last_error": "Server disconnected",
+    })
+    assert out.startswith("⚠️")
+    assert "engine_exit_agent" in out and "degraded" in out
+    assert "117/120" in out and "fails 3" in out
+    assert "14:32" in out and "Server disconnected" in out
+    assert format_agent_heartbeat(
+        {"agent_name": "x", "status": "unhealthy"}).startswith("❌")
+    assert format_agent_heartbeat(
+        {"agent_name": "x", "status": "healthy"}).startswith("✅")
+
+
+def test_heartbeat_loader_degrades_to_empty_when_the_table_is_unavailable():
+    from swing.brain.observability import load_agent_heartbeats
+
+    class _NoTable:
+        def table(self, name):
+            raise RuntimeError("no such table")
+
+    assert load_agent_heartbeats(_NoTable()) == []
+
+
+def test_send_message_can_target_telegram_and_discord_together():
+    from alerts import send_alerts
+    with patch.object(send_alerts, "_send_telegram", return_value=True) as tg, \
+         patch.object(send_alerts, "_send_discord", return_value=True) as dc, \
+         patch.object(send_alerts, "_send_email") as em:
+        assert send_alerts.send_message("hi", channels="telegram+discord") is True
+    tg.assert_called_once_with("hi")
+    dc.assert_called_once_with("hi")
+    em.assert_not_called()
+
+
 TESTS = [
     ("status emoji distinguishes dormant from failure",
      test_status_emoji_distinguishes_dormant_from_failure),
@@ -112,4 +152,10 @@ TESTS = [
     ("detail is capped for telegram", test_detail_is_capped_for_telegram),
     ("detail caps item count and handles empty results",
      test_detail_caps_item_count_and_handles_empty_results),
+    ("heartbeat line shows cumulative health",
+     test_heartbeat_line_shows_cumulative_health_not_just_one_run),
+    ("heartbeat loader degrades to empty",
+     test_heartbeat_loader_degrades_to_empty_when_the_table_is_unavailable),
+    ("send_message can target telegram and discord together",
+     test_send_message_can_target_telegram_and_discord_together),
 ]

@@ -144,8 +144,13 @@ class _Limiter:
 
     def wait(self) -> None:
         with self._lock:
-            gap = self.min_interval - (time.monotonic() - self._last)
-            if gap > 0:
+            # Loop, don't trust one sleep. Windows can return from
+            # time.sleep() early, and the limiter's whole job is the
+            # interval -- a single sleep is a request, not a guarantee.
+            while True:
+                gap = self.min_interval - (time.monotonic() - self._last)
+                if gap <= 0:
+                    break
                 time.sleep(gap)
             self._last = time.monotonic()
 

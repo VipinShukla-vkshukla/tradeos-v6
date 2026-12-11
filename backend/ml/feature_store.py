@@ -25,7 +25,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from loguru import logger
-from config import get_supabase, cfg_int, cfg_bool
+from config import get_supabase, cfg_int, cfg_bool, fetch_all
 
 
 ML_FEATURE_TABLE = "ml_features"
@@ -182,6 +182,111 @@ def record_resolved_outcome(
 
 
 # ── TRAINING DATA FETCH ──────────────────────────────────────────────────────
+
+def backfill_labels_from_closed_positions(sb=None, lookback_days: int = 180) -> dict:
+    """
+    Rebuild the ml_labels rows the live writers never produced.
+
+    WHY THIS EXISTS (11-Dec-2026): the only writer of ml_labels was
+    intraday/outcomes.py, which resolves INTRADAY setup rows. Swing closes go
+    through control/position_lifecycle and wrote nothing, so against 954
+    closed positions the label table held ONE row and the edge predictor could
+    never reach its 30-sample floor no matter how many trades the book made.
+
+    Features ARE captured per proposal (allocation/allocator.py). A closed
+    position carries the realized R for the same symbol/framework/entry_date,
+    so the missing label can be reconstructed rather than guessed.
+
+    CONSERVATIVE BY DESIGN: writes only when exactly one feature row and one
+    closed position share a (symbol, framework, trade_date) key. Two round
+    trips or two engines on one day is ambiguous, and a wrong label teaches
+    the model the wrong lesson -- skipping is cheaper than being wrong.
+
+    Returns {"written", "ambiguous", "no_closed", "already"}.
+    """
+    sb = sb or get_supabase()
+    since = str(date.today() - timedelta(days=lookback_days))
+    stats = {"written": 0, "ambiguous": 0, "no_closed": 0, "already": 0}
+    try:
+        features = fetch_all(lambda: sb.table(ML_FEATURE_TABLE)
+                             .select("symbol,framework,engine,trade_date")
+                             .gte("trade_date", since))
+    except Exception as e:
+        logger.warning(f"  ml label backfill: feature read failed: {e}")
+        return stats
+    if not features:
+        return stats
+    try:
+        existing = fetch_all(lambda: sb.table(ML_LABEL_TABLE)
+                             .select("symbol,framework,engine,trade_date")
+                             .gte("trade_date", since))
+    except Exception:
+        existing = []
+    have = {(str(r.get("symbol") or ""), str(r.get("framework") or "").upper(),
+             str(r.get("engine") or "").upper(), str(r.get("trade_date") or "")[:10])
+            for r in existing}
+    try:
+        closed = fetch_all(lambda: sb.table("closed_positions")
+                           .select("symbol,framework,entry_date,r_multiple,"
+                                   "pnl_pct,hold_days")
+                           .gte("entry_date", since))
+    except Exception as e:
+        logger.warning(f"  ml label backfill: closed-position read failed: {e}")
+        return stats
+
+    def _key(row: dict, date_col: str) -> tuple:
+        return (str(row.get("symbol") or ""),
+                str(row.get("framework") or "").upper(),
+                str(row.get(date_col) or "")[:10])
+
+    feat_by_key, feat_dupes = {}, set()
+    for r in features:
+        k = _key(r, "trade_date")
+        if not all(k) or not r.get("engine"):
+            continue
+        if k in feat_by_key:
+            feat_dupes.add(k)
+        else:
+            feat_by_key[k] = r
+
+    closed_by_key, closed_dupes = {}, set()
+    for r in closed:
+        k = _key(r, "entry_date")
+        if not all(k) or r.get("r_multiple") is None:
+            continue
+        if k in closed_by_key:
+            closed_dupes.add(k)
+        else:
+            closed_by_key[k] = r
+
+    for k, f in feat_by_key.items():
+        if k in feat_dupes or k in closed_dupes:
+            stats["ambiguous"] += 1
+            continue
+        c = closed_by_key.get(k)
+        if c is None:
+            stats["no_closed"] += 1
+            continue
+        label_key = (k[0], k[1], str(f.get("engine") or "").upper(), k[2])
+        if label_key in have:
+            stats["already"] += 1
+            continue
+        try:
+            r_mult = float(c["r_multiple"])
+        except (TypeError, ValueError):
+            continue
+        if record_resolved_outcome(
+                symbol=k[0], framework=k[1], engine=f["engine"],
+                trade_date=k[2], r_multiple=r_mult, win=r_mult > 0,
+                outcome_pct=c.get("pnl_pct"), hold_days=c.get("hold_days"),
+                sb=sb):
+            stats["written"] += 1
+            have.add(label_key)
+    if stats["written"]:
+        logger.info(f"  ml label backfill: wrote {stats['written']} label(s) "
+                    f"from closed positions")
+    return stats
+
 
 def fetch_training_data(
     sb=None,

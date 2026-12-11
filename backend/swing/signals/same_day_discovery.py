@@ -181,6 +181,17 @@ def _latest_daily_rows(sb, symbols: list[str]) -> dict[str, dict]:
     return latest
 
 
+def _past_entry_cutoff(now: datetime, trade_date: str) -> bool:
+    """Is this TODAY's live scan, after the 14:30 IST same-day entry cutoff?
+
+    Pure, so the boundary is testable without a wall clock. Historical
+    replays are never "past cutoff": the rule exists to avoid end-of-day
+    noise in today's entries, not to stop a scan of an earlier session.
+    """
+    return (trade_date == now.date().isoformat()
+            and (now.hour, now.minute) >= (14, 30))
+
+
 def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
     """
     One pass over `symbols` (the daemon's own watched-symbol set — no new
@@ -313,8 +324,15 @@ def scan(symbols: list[str], contexts: dict, sb, trade_date: str) -> list[dict]:
 
         # Quality filter: no new entries after 14:30 IST (avoid end-of-day noise)
         # and require intraday volume confirmation (vol_ratio >= 1.5).
+        #
+        # Tuple compare, and only for TODAY's live scan. The old
+        # `hour >= 14 and minute >= 30` was true at 14:30 but FALSE at 15:10
+        # (minute 10 < 30), so the window it meant to close stayed open; it
+        # also applied the live cutoff to historical replays, which made the
+        # same_day_discovery tests pass before 14:30 and fail after it with
+        # no code change at all.
         now_ist = datetime.now(IST)
-        if now_ist.hour >= 14 and now_ist.minute >= 30:
+        if _past_entry_cutoff(now_ist, trade_date):
             continue
         vol_r = float(s.get("vol_ratio") or 0)
         if vol_r < 1.5:

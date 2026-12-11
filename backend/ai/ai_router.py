@@ -3,7 +3,7 @@ TradeOS v7 — AI Router
 Routes to configured provider with automatic fallback chain.
 Switch provider from frontend Settings — no code changes needed.
 """
-import sys, time, re, threading
+import sys, time, re, threading, itertools
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from loguru import logger
@@ -22,6 +22,17 @@ from pipeline_trace import emit_trace
 # suppression would be wrong to persist across runs. dead_until carries the
 # reset timestamp OpenRouter hands us, so mid-day restarts still honour it.
 _OR_STATE: dict = {"dead_until": {}, "last_good": None}
+
+# Models that already returned finish_reason=length in this process, keyed
+# "provider:model". Retrying one with the same max_tokens can only truncate
+# again, so both the OpenRouter ordering and the OpenCode list skip them.
+_TRUNCATED_MODELS: set[str] = set()
+
+# Which free pool goes first. Alternated per call so OpenRouter is not
+# structurally first forever; both are free pools and either can be rate
+# limited or truncating at any moment. A list, not itertools.count, so a
+# test can reset it.
+_PROVIDER_TURN: list[int] = [0]
 
 
 # ── Per-process circuit breaker for auth-failed providers ──
@@ -42,17 +53,19 @@ def _openrouter_models() -> list[str]:
     Configured via system_config key `openrouter_models` (comma-separated).
     If unset: ["deepseek/deepseek-chat"] — unchanged historical behaviour.
 
-    Suggested value (verified against the live OpenRouter catalog on
-    2026-12-10; there is NO free deepseek or free gemini on OpenRouter):
+    Suggested value (re-verified against the live OpenRouter catalog on
+    2026-12-11; the catalog rotates, so re-check when calls start 404ing):
 
-      nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free
+      meta/muse-ember-1.1:free,nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,recursive/flint-v1.1:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free
 
-    That is: three strong free models plus the meta free router. Free
-    `:free` endpoints carry OpenRouter's shared free-pool limits, so
-    ordering all zero-cost models first means paid models only get touched
-    when the free pool is exhausted. Append paid models after these if you
-    want a paid fallback (for example google/gemini-3-flash-preview or
-    deepseek/deepseek-v4.1-flash).
+    That is every free chat model worth trying, strongest-first as a starting
+    order, with the meta router last because it truncated first in practice.
+    Deliberately excluded: google/lyria-* (music generation, not chat),
+    liquid/lfm-3-1.7b (1.7B, too small for structured decisions) and
+    scaledown/toolcall (a tool-call specialist). Every included model has a
+    >=32k completion cap, so truncation is reasoning spending the budget, not
+    the model's own limit -- the per-model truncation memory in this module
+    prunes whatever still fails.
     """
     raw = cfg("openrouter_models", "deepseek/deepseek-chat")
     models = [m.strip() for m in raw.split(",") if m.strip()]
@@ -117,6 +130,7 @@ def _openrouter_attempt_order(configured: list[str]) -> list[str]:
         ordered.append(sticky)
         seen.add(sticky)
     skipped: list[str] = []
+    truncated: list[str] = []
     for m in configured:
         if m in seen:
             continue
@@ -124,9 +138,18 @@ def _openrouter_attempt_order(configured: list[str]) -> list[str]:
         if _OR_STATE["dead_until"].get(m, 0.0) > now:
             skipped.append(m)
             continue
+        # A model that already hit finish_reason=length this run will do it
+        # again -- same model, same max_tokens. Without this memory every
+        # call retried the truncating model first, burning a request and a
+        # full generation before falling through to the next one.
+        if f"openrouter:{m}" in _TRUNCATED_MODELS:
+            truncated.append(m)
+            continue
         ordered.append(m)
     if skipped:
         logger.info(f"  openrouter: skipping models exhausted this run: {', '.join(skipped)}")
+    if truncated:
+        logger.info(f"  openrouter: skipping models that truncated this run: {', '.join(truncated)}")
     return ordered
 
 
@@ -239,6 +262,33 @@ def _provider_chain() -> list[str]:
     return chain
 
 
+def _balanced_chain(chain: list[str]) -> list[str]:
+    """
+    Alternate which of the two free pools is tried first.
+
+    ai_provider/ai_provider_fallback is an ORDERED chain, so OpenRouter was
+    always first and OpenCode only ever ran after OpenRouter had already
+    spent a full truncated or rate-limited call. When both are configured,
+    swap their positions on alternate calls: each pool's own model order is
+    unchanged (strongest first), and a failed first pool still falls through
+    to the other. No-op when only one of them is present.
+
+    Toggle: ai_balance_free_providers (default true). The rotation is
+    per-process, so a restart starts from the configured order.
+    """
+    if not chain or not cfg_bool("ai_balance_free_providers", True):
+        return chain
+    if "openrouter" not in chain or "opencode" not in chain:
+        return chain
+    balanced = list(chain)
+    i, j = balanced.index("openrouter"), balanced.index("opencode")
+    turn = _PROVIDER_TURN[0]
+    _PROVIDER_TURN[0] = turn + 1
+    if turn % 2:
+        balanced[i], balanced[j] = balanced[j], balanced[i]
+    return balanced
+
+
 def _call_with_timeout(fn, args, timeout_sec: int):
     """Run fn(*args) in a daemon thread with a hard timeout.
 
@@ -336,9 +386,10 @@ def analyze(stock_data: dict, context: dict) -> ConvictionResult:
     if provider_name == "disabled":
         return UNKNOWN_RESULT
 
-    # Try LLM providers in order (primary → fallbacks). Auto-switches on error
-    # or UNKNOWN so a single exhausted/dead provider never kills the pipeline.
-    for name in _provider_chain():
+    # Try LLM providers in order (primary → fallbacks), alternating the two
+    # free pools when both are configured. Auto-switches on error or UNKNOWN
+    # so a single exhausted/dead provider never kills the pipeline.
+    for name in _balanced_chain(_provider_chain()):
         if name == "ml":
             continue
         provider = _get_provider(name)
@@ -411,7 +462,7 @@ def raw_completion(prompt: str, max_tokens: int = 1500,
     # than failing before the chain is even built — that early raise used to
     # leave `_call_ai()` unable to reach a live LLM through the fallback list.
     last_error = None
-    for name in _provider_chain():
+    for name in _balanced_chain(_provider_chain()):
         if name == "ml":
             continue
         if _is_circuit_broken(name):
@@ -517,7 +568,12 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
                     "the daily reset or credits are added")
         elif name == "opencode" and not configured_model:
             from ai.providers.opencode_provider import OPENCODE_FREE_MODELS
-            models = list(OPENCODE_FREE_MODELS)
+            models = [m for m in OPENCODE_FREE_MODELS
+                      if f"opencode:{m}" not in _TRUNCATED_MODELS]
+            if not models:
+                raise RuntimeError(
+                    "opencode: every free model truncated this run — nothing "
+                    "to try until the next restart")
         else:
             models = [default_model]
 
@@ -534,6 +590,13 @@ def _raw_completion_for(name: str, provider, prompt: str, max_tokens: int,
                     _OR_STATE["last_good"] = model
                 return text
             except Exception as e:
+                if (name in ("openrouter", "opencode")
+                        and "response truncated at the token limit" in str(e)):
+                    _TRUNCATED_MODELS.add(f"{name}:{model}")
+                    logger.warning(
+                        f"  {name} model {model} hit the token limit at "
+                        f"max_tokens={max_tokens} — skipping it for the rest "
+                        f"of this run")
                 if name in ("openrouter", "opencode"):
                     if name == "openrouter":
                         until = _daily_quota_reset(e)

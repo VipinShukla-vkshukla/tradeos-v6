@@ -347,6 +347,7 @@ def db_retry(fn, *, attempts: int = 3, base_delay: float = 0.5,
     immediately: a retry cannot fix them and would only delay the loud failure.
     """
     import time as _time
+    import random
     last = None
     for i in range(max(1, attempts)):
         try:
@@ -359,6 +360,10 @@ def db_retry(fn, *, attempts: int = 3, base_delay: float = 0.5,
                 raise
             last = e
             delay = base_delay * (2 ** i)
+            # Jitter: sixteen agent threads share one dropped connection and
+            # would otherwise retry in lockstep, recreating the burst that
+            # dropped it. Bounded at +50%, so the retry stays prompt.
+            delay += random.uniform(0, delay * 0.5)
             logger.warning(f"  {what}: transient DB error ({e}) — retrying "
                            f"in {delay:.1f}s ({i + 1}/{attempts - 1})")
             _time.sleep(delay)

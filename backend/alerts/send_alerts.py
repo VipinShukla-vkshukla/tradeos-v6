@@ -556,24 +556,29 @@ def _send_email(text: str, subject_suffix: str = "Alert") -> bool:
     return False
 
 
-def send_message(text: str, subject_suffix: str = "Alert") -> bool:
+def send_message(text: str, subject_suffix: str = "Alert",
+                 channels: str | None = None) -> bool:
     """
     Channel router — the only function called by the rest of send_alerts.py.
 
     Reads alert_channel from system_config (via _ch()) at call time, so
     changes to the table take effect on the next cron run with no code touch.
+    `channels` lets a caller request specific channels explicitly (e.g. the
+    engine coordinator's status alert wants telegram+discord); it defaults
+    to the configured alert_channel.
 
     Valid alert_channel values:
         telegram          → Telegram only  (original behaviour)
         discord           → Discord only   (recommended; use during ban)
         email             → Email only     (universal fallback)
         discord+email     → Discord + email simultaneously
+        telegram+discord  → Telegram + Discord simultaneously
         all               → All three channels
 
     Returns True if at least one channel delivered successfully.
     DRY_RUN mode logs a 300-char preview instead of sending to any channel.
     """
-    channel = _ch("alert_channel", "telegram")
+    channel = (channels or _ch("alert_channel", "telegram")).lower()
 
     if DRY_RUN:
         preview = text[:300].replace("\n", " ")
@@ -582,10 +587,10 @@ def send_message(text: str, subject_suffix: str = "Alert") -> bool:
 
     results: dict[str, bool] = {}
 
-    if channel in ("telegram", "all"):
+    if channel in ("telegram", "telegram+discord", "all"):
         results["telegram"] = _send_telegram(text)
 
-    if channel in ("discord", "discord+email", "all"):
+    if channel in ("discord", "discord+email", "telegram+discord", "all"):
         results["discord"] = _send_discord(text)
 
     if channel in ("email", "discord+email", "all"):
@@ -594,7 +599,8 @@ def send_message(text: str, subject_suffix: str = "Alert") -> bool:
     if not results:
         logger.error(
             f"send_message: unknown alert_channel '{channel}' in system_config. "
-            "Valid values: telegram | discord | email | discord+email | all"
+            "Valid values: telegram | discord | email | discord+email | "
+            "telegram+discord | all"
         )
         return False
 

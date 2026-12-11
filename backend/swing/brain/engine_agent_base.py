@@ -266,11 +266,18 @@ class EngineAgentBase(ABC):
             _INTEL_CACHE["at"] = time.time()
             return True
         try:
-            self.sb.table("system_config").upsert({
-                "key": "engine_intelligence_v2",
-                "value": json.dumps(intelligence),
-                "updated_at": "now()",
-            }).execute()
+            from config import db_retry
+            # One dropped connection used to lose this run's intelligence
+            # update outright (49 such losses on 11-Dec). Three bounded
+            # retries turn a transport blip into a delayed save, not a lost
+            # one; a non-transient error still fails loudly and immediately.
+            db_retry(
+                lambda: self.sb.table("system_config").upsert({
+                    "key": "engine_intelligence_v2",
+                    "value": json.dumps(intelligence),
+                    "updated_at": "now()",
+                }).execute(),
+                what=f"{self.AGENT_NAME} intelligence save")
             _INTEL_CACHE.update(
                 data=copy.deepcopy(intelligence), at=time.time(),
                 hash=payload_hash)
