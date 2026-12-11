@@ -1918,6 +1918,65 @@ class IntradayEngine:
             except Exception as e:
                 logger.debug(f"  intraday heartbeat scanned/held write failed — {e}")
 
+    def _closed_today(self, framework: str) -> list[dict]:
+        """Today's closed legs for one framework, cached briefly.
+
+        One indexed read serves every candidate in a cycle instead of one
+        query per candidate. Cleared whenever _auto_exit acts, so a stop is
+        visible to the very next entry decision (the 27-second LENSKART
+        re-entry this exists for), not after the 30 s TTL.
+        """
+        today = str(today_ist())
+        fw = (framework or "").upper()
+        key = (today, fw)
+        cache = getattr(self, "_closed_today_cache", None)
+        if cache is None:
+            cache = self._closed_today_cache = {}
+        hit = cache.get(key)
+        if hit is not None and time.time() - hit[0] < 30:
+            return hit[1]
+        try:
+            rows = (self.sb.table("closed_positions")
+                    .select("id,symbol,framework,entry_date,exit_date,closed_at,"
+                            "exit_reason,r_multiple,realized_pnl,exit_price,"
+                            "entry_price,direction,actual_qty")
+                    .eq("framework", fw)
+                    .eq("entry_date", today)
+                    .execute().data or [])
+        except Exception as e:
+            logger.debug(f"  closed-today lookup failed for {fw}: {e}")
+            rows = hit[1] if hit is not None else []
+        # A LIVE exit sets status CLOSING and waits for reconcile to write the
+        # closed row. In that window the name is gone from self.positions
+        # (ACTIVE only) and absent from closed_positions -- so without this a
+        # stop could be re-entered before its outcome existed. PAPER closes
+        # immediately, which is exactly the parity gap this closes.
+        try:
+            closing = (self.sb.table("open_positions")
+                       .select("symbol,framework,entry_date,exit_date,updated_at,"
+                               "exit_signal,active_sl,current_price,r_multiple_current,"
+                               "direction,entry_price,current_qty")
+                       .eq("framework", fw).eq("entry_date", today)
+                       .eq("status", "CLOSING").execute().data or [])
+        except Exception as e:
+            logger.debug(f"  closing-today lookup failed for {fw}: {e}")
+            closing = []
+        for r in closing:
+            rows.append({
+                "id": None, "symbol": r.get("symbol"), "framework": fw,
+                "entry_date": r.get("entry_date"),
+                "closed_at": r.get("updated_at") or r.get("exit_date"),
+                "exit_reason": r.get("exit_signal") or "EXIT_PENDING",
+                "r_multiple": r.get("r_multiple_current"),
+                "realized_pnl": None,
+                "exit_price": r.get("active_sl") or r.get("current_price"),
+                "entry_price": r.get("entry_price"),
+                "direction": r.get("direction"),
+                "actual_qty": r.get("current_qty"),
+            })
+        cache[key] = (time.time(), rows)
+        return rows
+
     def _failed_today(self) -> set:
         """
         Intraday names that already lost money today.
@@ -1941,24 +2000,13 @@ class IntradayEngine:
         one-sided: a genuine second breakout is missed, which costs opportunity;
         a revenge re-entry is taken, which costs money.
 
-        Cached for the session because closed_positions only grows and the
-        answer cannot go backwards.
+        Served from _closed_today()'s short-lived cache, so a hundred
+        candidates do not mean a hundred queries; that cache is cleared
+        whenever an exit is acted on, so a stop is visible immediately.
         """
-        today = str(today_ist())
-        if getattr(self, "_failed_day", None) != today:
-            self._failed_day, self._failed_set = today, set()
-        try:
-            rows = (self.sb.table("closed_positions")
-                    .select("symbol,r_multiple,realized_pnl")
-                    .eq("framework", "INTRADAY").eq("entry_date", today)
-                    .execute().data or [])
-            self._failed_set = {r["symbol"] for r in rows
-                                if float(r.get("r_multiple") or r.get("realized_pnl") or 0) < 0}
-        except Exception as e:
-            # Keep whatever is already known rather than returning an empty set:
-            # forgetting a loser is the failure mode this guard exists to stop.
-            logger.debug(f"  failed-today lookup failed, keeping cached set: {e}")
-        return self._failed_set
+        return {r["symbol"] for r in self._closed_today("INTRADAY")
+                if r.get("symbol")
+                and float(r.get("r_multiple") or r.get("realized_pnl") or 0) < 0}
 
     def _held_by_framework(self, symbol: str, framework: str) -> bool:
         """
@@ -3679,6 +3727,12 @@ class IntradayEngine:
                          f"refusing rather than selling the whole position")
             return
 
+        # An exit changes today's closed set; the re-entry policy must see it
+        # on the very next cycle, not after _closed_today's 30 s TTL.
+        cache = getattr(self, "_closed_today_cache", None)
+        if cache:
+            cache.clear()
+
         # Paper: there is no broker to notice the holding vanish, so the close
         # has to be written here. Full exits go through close_position so the
         # outcome record is identical to a live one; partials only shrink the
@@ -4507,6 +4561,29 @@ class IntradayEngine:
         # marketable attempt submitted alongside it.
         if sym in self._pending_entries:
             return
+
+        # SAME-DAY RE-ENTRY AFTER A STOP IS OFF FOR SWING (11-Dec-2026).
+        #
+        # A swing thesis is multi-day. If it was stopped or invalidated the
+        # same day, it was wrong on its own horizon, and re-buying it minutes
+        # later is not a new thesis. LENSKART was stopped at 11:40:54 and
+        # re-bought at 11:41:21 on 11-Dec. Intraday has its own quality-gated
+        # policy (see control/reentry_policy.py); this one is a plain block.
+        if cfg_bool("swing_block_reentry_after_stop", True):
+            from control.reentry_policy import is_stop_like
+            prior = [r for r in self._closed_today("SWING")
+                     if str(r.get("symbol") or "").upper() == sym
+                     and is_stop_like(r)]
+            if prior:
+                last = prior[-1]
+                record_refusal("reentry_after_stop")
+                if log_refusal(sym, "reentry_after_stop"):
+                    logger.info(
+                        f"  {sym}: swing entry blocked — stopped/invalidated today "
+                        f"({last.get('exit_reason')} @ {last.get('exit_price')}); "
+                        f"same-day re-entry is off "
+                        f"(swing_block_reentry_after_stop)")
+                return
 
         # Other framework: the intraday book is already in this name. The
         # comment that used to sit here claimed to check "across BOTH
@@ -5663,10 +5740,37 @@ class IntradayEngine:
         # lookup, so it belongs first on both counts.
         if cfg_bool("intraday_block_reentry_after_loss", True) \
                 and sym in self._failed_today():
-            self._record_setup(best, st.phase, 0.0, "BLOCKED_REENTRY", 0, mc_state=(mc.state if mc else None))
+            if not cfg_bool("intraday_reentry_quality_gate", False):
+                self._record_setup(best, st.phase, 0.0, "BLOCKED_REENTRY", 0, mc_state=(mc.state if mc else None))
+                logger.info(f"      {sym}: {best.strategy} conf {best.confidence:.2f} "
+                            f"— already lost money in this name today, standing down")
+                return None
+            # QUALITY-GATED SECOND ATTEMPT (11-Dec-2026). The hard block above
+            # stays the default; when enabled, a retry must clear time, a
+            # reclaim of the stopped level, the day's loss cap and the retry
+            # count, and it takes reduced size. See control/reentry_policy.py
+            # for why the evidence does not support a blanket block.
+            from control.reentry_policy import reentry_verdict
+            rows = [r for r in self._closed_today("INTRADAY")
+                    if str(r.get("symbol") or "").upper() == sym]
+            allowed, why, mult = reentry_verdict(
+                rows, ltp=float(ctx.ltp or best.entry or 0),
+                direction=best.direction,
+                min_minutes=cfg_float("intraday_reentry_min_minutes", 30),
+                max_retries=cfg_int("intraday_reentry_max_retries", 1),
+                max_day_loss_r=cfg_float("intraday_reentry_max_day_loss_r", 1.5),
+                require_reclaim=cfg_bool("intraday_reentry_require_reclaim", True),
+                size_mult=cfg_float("intraday_reentry_size_mult", 0.5))
+            if not allowed:
+                best.meta["reentry_refused"] = why
+                self._record_setup(best, st.phase, 0.0, "BLOCKED_REENTRY", 0, mc_state=(mc.state if mc else None))
+                logger.info(f"      {sym}: {best.strategy} conf {best.confidence:.2f} "
+                            f"— re-entry refused: {why}")
+                return None
+            best.meta["reentry_size_mult"] = mult
+            best.meta["retry_after_stop"] = True
             logger.info(f"      {sym}: {best.strategy} conf {best.confidence:.2f} "
-                        f"— already lost money in this name today, standing down")
-            return None
+                        f"— second attempt allowed: {why} (size x{mult:g})")
 
         other = self._other_framework_holding(sym, "INTRADAY")
         if other is not None:
@@ -6108,6 +6212,10 @@ class IntradayEngine:
     def act_on_setups(self, setups: list) -> None:
         for s in setups:
             st, qty, mc = s["setup"], s["qty"], s["market"]
+            # A quality-gated retry after a stop carries reduced size.
+            _retry_mult = float(st.meta.get("reentry_size_mult") or 1.0)
+            if _retry_mult != 1.0 and qty > 0:
+                qty = max(1, int(qty * _retry_mult))
             corro = st.meta.get("corroborated_by") or []
 
             # THE ALLOCATOR'S VETO, before the position is opened or alerted.
@@ -6163,7 +6271,8 @@ class IntradayEngine:
                                    cost_pct=s.get("cost_pct") or 0.0,
                                    pick_label=pick_label,
                                    bootstrap_override_slot=bootstrap_slot,
-                                   entry_path=("bootstrap" if bootstrap_slot is not None
+                                   entry_path=("retry_after_stop" if st.meta.get("retry_after_stop")
+                                               else "bootstrap" if bootstrap_slot is not None
                                                else "ordinary"))
             if bootstrap_slot is not None and opened_ok:
                 # Only a CONFIRMED write consumes the lifetime slot
