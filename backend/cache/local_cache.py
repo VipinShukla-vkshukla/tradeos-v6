@@ -394,6 +394,7 @@ class _Builder:
         self._range = None
         self._payload = None
         self._upsert_kwargs = {}
+        self._update_kwargs = {}
         self.not_ = _NotBuilder(self)
 
     def select(self, columns="*", *args, **kwargs):
@@ -456,9 +457,12 @@ class _Builder:
         self._method = "insert"
         self._payload = payload
         return self
-    def update(self, payload):
+    def update(self, payload, **kwargs):
         self._method = "update"
         self._payload = payload
+        # PostgREST options (e.g. returning="minimal") must reach the real
+        # query, or the proxy silently changes what the caller asked for.
+        self._update_kwargs = kwargs
         return self
     def upsert(self, payload, **kwargs):
         self._method = "upsert"
@@ -507,7 +511,7 @@ class _Builder:
         if self._method == "insert":
             r = q.insert(self._payload).execute()
         elif self._method == "update":
-            q2 = q.update(self._payload)
+            q2 = q.update(self._payload, **self._update_kwargs)
             for op, col, val in self._filters:
                 if op == "not_is":
                     q2 = q2.not_.is_(col, val)

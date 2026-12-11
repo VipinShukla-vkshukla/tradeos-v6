@@ -291,8 +291,9 @@ class _MutableQuery:
     """PostgREST-faithful enough to prove update visibility: honours
     eq/gt/gte/in, order, range and mutates rows on update()."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, sb=None):
         self._rows = rows
+        self._sb = sb
         self._filters = []
         self._order = []
         self._range = None
@@ -330,8 +331,11 @@ class _MutableQuery:
         self._range = (0, n - 1)
         return self
 
-    def update(self, payload):
+    def update(self, payload, **kwargs):
         self._payload, self._write = payload, "update"
+        if self._sb is not None:
+            # Record the PostgREST options the cache proxy forwarded.
+            self._sb.last_update_kwargs = kwargs
         return self
 
     def insert(self, payload):
@@ -392,9 +396,11 @@ class _MutableQuery:
 class _MutableFakeSB:
     def __init__(self, rows_by_table):
         self._rows_by_table = rows_by_table
+        #: kwargs of the last update() the cache proxy forwarded to the client.
+        self.last_update_kwargs: dict = {}
 
     def table(self, name):
-        return _MutableQuery(self._rows_by_table.setdefault(name, []))
+        return _MutableQuery(self._rows_by_table.setdefault(name, []), self)
 
 
 def test_append_table_update_is_visible_after_write():
@@ -422,8 +428,13 @@ def test_append_table_update_is_visible_after_write():
         r1 = cc.table("signal_log").select("*").eq("date", today).execute()
         assert r1.data[0]["ai_conviction_reason"] is None
 
-        # The enrichment write: same row id, new column value.
-        cc.table("signal_log").update({"ai_conviction_reason": "thesis"}).eq("id", 1).execute()
+        # The enrichment write: same row id, new column value. `returning`
+        # is the PostgREST option the daemon's hot position writes now pass;
+        # the proxy must forward it rather than silently dropping it.
+        cc.table("signal_log").update({"ai_conviction_reason": "thesis"},
+                                      returning="minimal").eq("id", 1).execute()
+        assert fake.last_update_kwargs.get("returning") == "minimal", (
+            "the cache proxy dropped a PostgREST option the caller asked for")
 
         # The next reader must see the update, not the cached pre-update row.
         r2 = cc.table("signal_log").select("*").eq("date", today).execute()

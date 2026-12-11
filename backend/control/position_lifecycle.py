@@ -2888,7 +2888,10 @@ def manage_open_positions(sb, trade_date: str, require_live: bool = False) -> di
             # prevent. Falls back to symbol alone when product is unset, so
             # pre-028 rows still update.
             def _write(payload: dict):
-                q = sb.table("open_positions").update(payload).eq("symbol", sym)
+                # returning="minimal": the response is never read, and the
+                # default echoes the whole row back on every position update.
+                q = sb.table("open_positions").update(
+                    payload, returning="minimal").eq("symbol", sym)
                 if pos.get("product"):
                     q = q.eq("product", pos["product"])
                 return q.eq("status", "ACTIVE").execute()

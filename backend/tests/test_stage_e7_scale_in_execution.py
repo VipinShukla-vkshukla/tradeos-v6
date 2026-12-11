@@ -56,7 +56,7 @@ class _Query:
         self._mode = "select"
         return self
 
-    def update(self, patch: dict):
+    def update(self, patch: dict, **_kwargs):
         self._mode = "update"
         self._patch = patch
         return self

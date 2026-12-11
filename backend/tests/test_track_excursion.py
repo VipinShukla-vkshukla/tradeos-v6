@@ -22,10 +22,12 @@ from tests import cfg_ctx
 
 
 class _FakeQuery:
-    def __init__(self, sink: list, table: str, upd: dict):
+    def __init__(self, sink: list, table: str, upd: dict,
+                 returning: str | None = None):
         self._sink = sink
         self._table = table
         self._upd = dict(upd)
+        self._returning = returning
         self._filters: dict = {}
 
     def eq(self, col, val):
@@ -34,7 +36,8 @@ class _FakeQuery:
 
     def execute(self):
         self._sink.append({"table": self._table, "update": self._upd,
-                            "filters": dict(self._filters)})
+                            "filters": dict(self._filters),
+                            "returning": self._returning})
         return type("R", (), {"data": []})()
 
 
@@ -43,8 +46,8 @@ class _FakeTable:
         self._sink = sink
         self._name = name
 
-    def update(self, upd: dict):
-        return _FakeQuery(self._sink, self._name, upd)
+    def update(self, upd: dict, **kwargs):
+        return _FakeQuery(self._sink, self._name, upd, kwargs.get("returning"))
 
 
 class _FakeDB:
@@ -84,6 +87,9 @@ def test_long_writes_positive_unrealized_pnl_on_a_gain():
         eng._track_excursion(p, 102.0)   # +2 per share, qty 10 -> +20
         assert eng.sb.calls, "no update reached the database — unrealized_pnl silently not written"
         upd = eng.sb.calls[-1]["update"]
+        assert eng.sb.calls[-1]["returning"] == "minimal", (
+            "the position update must ask PostgREST for no representation: the "
+            "default echoes the whole row (~3KB) back on the 3s guard lane")
         assert "unrealized_pnl" in upd, "unrealized_pnl missing from the write payload"
         assert upd["unrealized_pnl"] == 20.0, f"expected +20.0, got {upd['unrealized_pnl']}"
         assert upd["current_value"] == 1020.0, f"expected 1020.0, got {upd['current_value']}"

@@ -3138,7 +3138,12 @@ class IntradayEngine:
         DESIGN_NOTES sequences the two-book capability behind clean single-book
         operation.
         """
-        q = self.sb.table("open_positions").update(upd).eq("symbol", p["symbol"])
+        # returning="minimal": nobody reads this response, and PostgREST's
+        # default echoes the WHOLE updated row (~3KB) back. This runs for every
+        # open position on the 3s guard lane, so that echo was the daemon's
+        # single largest egress line. The write itself is unchanged.
+        q = self.sb.table("open_positions").update(
+            upd, returning="minimal").eq("symbol", p["symbol"])
         if p.get("product"):
             q = q.eq("product", p["product"])
         q.eq("status", "ACTIVE").execute()
@@ -6709,7 +6714,8 @@ class IntradayEngine:
             + ("cold start" if (i or {}).get("cold_start")
                else f"{(i or {}).get('base')}"
                     + (" POOLED" if (i or {}).get("pooled_across_buckets") else "")
-                    + (" FLOORED@0" if (i or {}).get("absolute_floor_applied") else ""))
+                    + ((f" FLOORED@{float((i or {}).get('absolute_floor') or 0):g}")
+                       if (i or {}).get("absolute_floor_applied") else ""))
             for fw, i in bars.items())
         logger.info(f"  allocator ({mode}): {len(v)} proposal(s) scored, "
                     f"{takes} to take, {len(v)-takes} refused — {detail}")
