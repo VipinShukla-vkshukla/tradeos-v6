@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import sys
 import json
+import html
 import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -50,7 +51,9 @@ from swing.brain.engine_execution_shortfall import EngineExecutionShortfallAgent
 from swing.brain.engine_expiry_calendar import EngineExpiryCalendarAgent
 from swing.brain.engine_kelly_sizing import EngineKellySizingAgent
 from swing.brain.engine_capital_recycling import EngineCapitalRecyclingAgent
-from swing.brain.observability import write_engine_intelligence_context
+from swing.brain.observability import (
+    write_engine_intelligence_context, agent_status_emoji, format_agent_result,
+)
 
 # ═════════════════════════════════════════════════════════════════════════════════════════
 # DATA STRUCTURES
@@ -80,6 +83,12 @@ def send_telegram_alert(message: str, urgency: str = "INFO") -> bool:
         token = os.getenv("TELEGRAM_BOT_TOKEN", "")
         chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
         if not token or not chat_id:
+            # Silent here before: the alert vanished with no trace, so "I got
+            # no Telegram message" had no answer in the logs.
+            missing = " and ".join(
+                name for name, val in (("TELEGRAM_BOT_TOKEN", token),
+                                       ("TELEGRAM_CHAT_ID", chat_id)) if not val)
+            logger.warning(f"Telegram alert NOT sent: {missing} not set")
             return False
 
         url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -461,7 +470,7 @@ def _check_allocator_beats_greedy() -> bool:
 def run_coordinator_cycle(run_optimization: bool = None) -> dict:
     """
     Main coordinator cycle:
-    1. Run continuous agents (Week 1 + Week 2)
+    1. Run continuous agents
     2. Run data quality checks (pre-optimization gate)
     3. Run weekly optimization (gets all proposals) - ONLY on optimization day
     4. Evaluate each proposal with 11 validation gates
@@ -667,7 +676,7 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
 
     # ── PHASE 8: Send Telegram alert ──────────────────────────────────────────
     alert_lines = [
-        f"🧠 <b>ENGINE COORDINATOR CYCLE COMPLETE (Week 2)</b> — {date.today()}",
+        f"🧠 <b>ENGINE COORDINATOR CYCLE COMPLETE</b> — {date.today()}",
         f"✅ Applied: {applied_count} | ❌ Rejected: {rejected_count} | ⏸️ Deferred: {deferred_count}",
         f"📈 Total Net R Improvement: {summary.get('total_net_r_improvement', 0):+.4f}",
         "",
@@ -691,14 +700,29 @@ def run_coordinator_cycle(run_optimization: bool = None) -> dict:
             if changes:
                 alert_lines.append(f"   Changes: {', '.join(changes[:3])}")
 
-    # Add agent status summary
+    # Add agent status summary. One line per agent with what it actually
+    # reported, not just a status: "dormant" is a designed state, not a
+    # failure, and the same facts go to the log as to Telegram.
     alert_lines.append("")
-    alert_lines.append("🤖 <b>CONTINUOUS AGENTS STATUS (Week 1 + Week 2)</b>")
+    alert_lines.append("🤖 <b>CONTINUOUS AGENTS STATUS</b>")
     for name, result in agent_results.items():
-        status_emoji = "✅" if result.get("status") == "success" else "❌"
-        alert_lines.append(f"  {status_emoji} {name}: {result.get('status', 'unknown')}")
+        result = result or {}
+        status = (result.get("status") or "unknown")
+        detail = format_agent_result(result)
+        log_line = f"  agent {name}: {status}" + (f" ({detail})" if detail else "")
+        if status.lower() in ("error", "failed"):
+            logger.warning(log_line)
+        else:
+            logger.info(log_line)
+        line = f"  {agent_status_emoji(status)} {name}: {status}"
+        if detail:
+            line += f" — {html.escape(detail, quote=False)}"
+        alert_lines.append(line)
 
-    send_telegram_alert("\n".join(alert_lines))
+    if send_telegram_alert("\n".join(alert_lines)):
+        logger.info("Coordinator alert delivered to Telegram")
+    else:
+        logger.warning("Coordinator alert NOT delivered to Telegram")
 
     logger.info(f"Coordinator cycle complete: {applied_count} applied, {rejected_count} rejected")
 

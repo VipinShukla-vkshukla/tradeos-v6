@@ -117,6 +117,26 @@ def test_full_exit_is_unaffected_by_this_change():
         "close_position/reconcile own that path")
 
 
+def test_paper_full_exit_does_not_touch_the_partial_remainder():
+    """11-Dec-2026: the PAPER full-exit branch called close_position() and
+    then evaluated `if left <= 0` anyway. `left` is assigned only on the
+    partial branch, so every paper EXIT_* raised UnboundLocalError and the
+    row was never cleared from engine state. The live branch has always had
+    the `not action.startswith("EXIT")` guard; paper needs the same one."""
+    eng = _mk_engine()
+    finalized = []
+    eng._finalize_flat_remainder = lambda p, d, ltp: finalized.append(True)
+    pos = _position(current_qty=9, actual_qty=9, mode="PAPER", framework="SWING")
+    with patch("execution.gates.is_paper", return_value=True), \
+         patch("execution.paper_broker.close_position", return_value=True) as close:
+        eng._auto_exit(pos, _decision(action="EXIT_INVALIDATED", book_qty=0),
+                       ltp=2367.2)
+    close.assert_called_once()
+    assert finalized == [], (
+        "close_position() already closed the row — finalizing it again would "
+        "double-close the paper position")
+
+
 # ── _mirror_qty_drift() — the real function, not a reimplementation ────────
 
 def test_mirror_qty_drift_catches_the_exact_pplpharma_shape():
@@ -347,6 +367,8 @@ TESTS = [
      test_paper_book_partial_syncs_actual_and_kite_qty),
     ("a full exit is unaffected by this change",
      test_full_exit_is_unaffected_by_this_change),
+    ("a paper full exit never touches the partial remainder",
+     test_paper_full_exit_does_not_touch_the_partial_remainder),
     ("mirror_qty_drift catches the exact PPLPHARMA shape",
      test_mirror_qty_drift_catches_the_exact_pplpharma_shape),
     ("mirror_qty_drift is empty when everything already agrees",

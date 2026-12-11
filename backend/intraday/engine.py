@@ -3715,7 +3715,12 @@ class IntradayEngine:
                     self._update_position(p, upd)
                 except Exception as e:
                     logger.warning(f"  paper partial failed for {p['symbol']}: {e}")
-            if left <= 0:
+            # `left` exists only on the partial-booking branch above. A full
+            # EXIT_* was already closed through close_position(), so it must
+            # not be re-finalized here either — the same guard the live path
+            # below uses. Without it, every paper full exit raised
+            # UnboundLocalError before load_state() could clear the row.
+            if not d["action"].startswith("EXIT") and left <= 0:
                 self._finalize_flat_remainder(p, d, ltp)
             else:
                 self.load_state()
@@ -7457,6 +7462,24 @@ class AgentManager:
                 working agent.
                 """
                 r = agent.run_once() or {}
+                # REPORT WHAT IT DID, every run. Before this the result was
+                # discarded unless intelligence_changed was False, so sixteen
+                # threads ran all session with nothing in the log but "started"
+                # and, eventually, "stopped" — no way to tell a working agent
+                # from one returning dormant/disabled/error forever.
+                status = (r.get("status") or "unknown")
+                try:
+                    from swing.brain.observability import format_agent_result
+                    detail = format_agent_result(r)
+                except Exception:
+                    detail = ""
+                line = f"  Agent {agent_module}: {status}"
+                if detail:
+                    line += f" ({detail})"
+                if status.lower() in ("error", "failed"):
+                    self.log.warning(line)
+                else:
+                    self.log.info(line)
                 if (r.get("status") == "success" and r.get("details")
                         and r.get("intelligence_changed") is False):
                     self.log.warning(

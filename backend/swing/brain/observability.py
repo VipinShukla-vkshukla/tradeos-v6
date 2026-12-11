@@ -152,6 +152,71 @@ def format_optimization_summary(summary: dict) -> str:
     return "\n".join(lines)
 
 
+# ── Continuous-agent status summaries (daemon log + Telegram) ───────────────
+#
+# A bare "❌ kelly_sizing: dormant" is actively misleading: dormant is the
+# designed state until Phase 5 preconditions are met, not a failure. And a
+# bare "✅ data_quality: success" says nothing about what it checked. These
+# helpers give every agent one line with its real outcome, shared by the
+# coordinator alert and the daemon's agent threads so the two cannot drift.
+
+_AGENT_STATUS_EMOJI = {
+    "success": "✅",
+    "executed": "✅",
+    "dormant": "⏸️",
+    "disabled": "⏸️",
+    "insufficient_data": "⏸️",
+    "no_positions": "ℹ️",
+    "no_proposals": "ℹ️",
+    "no_opportunity": "ℹ️",
+    "error": "❌",
+    "failed": "❌",
+}
+
+# Already in the line, or too large for a one-line summary: per-engine
+# detail, every Kelly fraction, the full recycle plan.
+_AGENT_DETAIL_SKIP = {"status", "details", "kelly_fractions", "recycle", "timestamp"}
+
+
+def agent_status_emoji(status: str) -> str:
+    """✅ success · ⏸️ dormant/disabled/no data · ℹ️ nothing to do · ❌ error."""
+    return _AGENT_STATUS_EMOJI.get((status or "").lower(), "❔")
+
+
+def format_agent_result(result: dict, max_items: int = 6,
+                        max_chars: int = 240) -> str:
+    """Compact 'what it actually reported' text for logs and Telegram.
+
+    Keeps counts, verdicts and gap labels; drops the bulky nested payloads
+    listed in _AGENT_DETAIL_SKIP and caps the output so one agent cannot
+    push a Telegram alert past its length limit.
+    """
+    parts: list[str] = []
+    for key, value in (result or {}).items():
+        if key in _AGENT_DETAIL_SKIP or key == "status":
+            continue
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if isinstance(value, dict):
+            shown = list(value.items())[:4]
+            text = ", ".join(f"{k}={v}" for k, v in shown)
+            if len(value) > len(shown):
+                text += f", …(+{len(value) - len(shown)})"
+        elif isinstance(value, (list, tuple)):
+            text = ", ".join(str(v) for v in value[:3])
+            if len(value) > 3:
+                text += f", …(+{len(value) - 3})"
+        else:
+            text = str(value)
+        parts.append(f"{key}={text}")
+        if len(parts) >= max_items:
+            parts.append("…")
+            break
+    out = " | ".join(parts)
+    return out if len(out) <= max_chars else out[:max_chars - 1] + "…"
+
+
+
 # ════════════════════════════════════════════════════════════════════════════════
 # AI_CONTEXT PERSISTENCE
 # ════════════════════════════════════════════════════════════════════════════════
